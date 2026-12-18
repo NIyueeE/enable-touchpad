@@ -1,11 +1,12 @@
 //! Minimal Win32 FFI surface for enable-touchpad: the precision-touchpad
-//! state query and the mouse-layer cursor badge overlay.
+//! state query, the soft-toggle chord injection, the auto-repeat filter and
+//! the single-instance guard.
 #![cfg(windows)]
 //!
-//! This lives in its own tiny crate because the main application crate sets
-//! the crate-level lint `unsafe_code = "forbid"`, which cannot be relaxed
-//! per-module (rustc E0453). Only [`touchpad_enabled`] in this file contains
-//! `unsafe`, and each use carries its own safety argument.
+//! This lives in its own tiny crate because the root crate sets the crate
+//! lint `unsafe_code = "forbid"`, which cannot be relaxed per-module
+//! (rustc E0453). Every `unsafe` use in this crate carries its own safety
+//! argument.
 //!
 //! Source of truth for the constant and the struct layout: the Windows SDK
 //! header `WinUser.h`, which guards both behind
@@ -70,16 +71,9 @@ pub enum TouchpadStateError {
     NoTouchpad,
 }
 
-/// Mouse-layer cursor badge overlay (click-through layered window pinned to
-/// the cursor). See the module docs for the design.
-pub mod cursor_badge;
-
 /// Direct Ctrl+Win+F24 chord injection (mirrors kanata's proven SendInput
 /// output path; bypasses the unproven ActOnFakeKey TCP command).
 pub mod chord;
-
-/// Main-thread task door + async window ops (tray visuals, window show).
-pub mod window;
 
 /// Auto-repeat filter for the mouse layer keys (second LL hook, junior to
 /// kanata's).

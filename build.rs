@@ -1,6 +1,5 @@
 //! Build script: embeds `assets/icon.ico` as the executable's first icon
-//! resource so Explorer, the taskbar, and the tray
-//! ([`tray_icon::Icon::from_resource`]) all pick up the designed icon.
+//! resource so Explorer and the taskbar pick up the designed icon.
 //!
 //! Compiling the resource is deliberately not fatal: on hosts without a
 //! Win32 resource compiler (e.g. Linux-host cross checks) a

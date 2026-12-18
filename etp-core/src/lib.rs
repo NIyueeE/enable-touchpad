@@ -3,8 +3,8 @@
 //! This crate is intentionally free of OS and UI dependencies: it owns the
 //! configuration model, the bindable-key allowlist, display labels, and the
 //! kanata configuration generator. Every target compiles and tests it, so the
-//! real logic is verified on the Linux host even while the application shell
-//! is Windows-only.
+//! real logic is verified on the Linux host even while the backend binary is
+//! Windows-only.
 
 pub mod config;
 pub mod generator;

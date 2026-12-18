@@ -5,6 +5,36 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Migrated to the current rust-agents-template infrastructure**: shared CI
+  composite actions, a five-target release matrix, draft-first releases with
+  SBOM and build attestations, a GHCR image, the docs-only gate path, the
+  pre-tag release review, the scheduled security workflow, and the tuned
+  release profile.
+- **Backend-only build**: the headless binary loads `config.json` (writing
+  defaults on first run), starts the embedded kanata engine, installs the
+  auto-repeat filter and runs the touchpad watchdog. A `--version` flag was
+  added for the template's binary smoke test.
+- Non-Windows targets still compile a stub, now reporting that the touchpad
+  backend is Windows 11-only; the five-target release matrix keeps shipping
+  those stubs.
+- Retained the icon/logo assets and the Windows executable icon resource.
+
+### Removed
+
+- The Dioxus desktop settings window, tray icon and menu, main-thread door,
+  and cursor badge, together with their dependencies. The frontend technology
+  and framework will be reconsidered separately.
+
+### Fixed
+
+- Updated locked dependencies flagged by cargo-deny: serde_json 1.0.157,
+  serde 1.0.230, clipboard-win 5.5.0 and pin-project-lite 0.2.19 clear new
+  advisories and yanked-version errors.
+
 ## [0.1.0] - 2026-09-05
 
 ### Fixed
@@ -156,4 +186,3 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Project identity: the root package is now **enable-touchpad**; the
   template hello-world binary, its smoke test, and the remaining template
   placeholders were removed or updated.
-

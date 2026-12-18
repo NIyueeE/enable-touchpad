@@ -45,8 +45,8 @@ const SETTLE_MS: u64 = 400;
 const FAILURE_BACKOFF_THRESHOLD: u8 = 3;
 const FAILURE_BACKOFF_MS: u64 = 60_000;
 
-/// Shared watchdog state, updated by the UI thread (master switch), the
-/// layer-change channel (expected on/off), and the watchdog thread itself.
+/// Shared watchdog state, updated by the managed-state call (master switch),
+/// the layer-change channel (expected on/off), and the watchdog thread itself.
 pub struct WatchdogState {
     platform: &'static dyn Platform,
     /// Expected touchpad state; see the `EXPECTED_*` constants.
@@ -84,8 +84,7 @@ impl WatchdogState {
     }
 
     /// The platform engine reported a layer change: holding the layer key
-    /// means the touchpad should be on, releasing it means off. The cursor
-    /// badge mirrors the same signal.
+    /// means the touchpad should be on, releasing it means off.
     ///
     /// The desired state is applied **deterministically**: the official
     /// touchpad state is queried and the chord is tapped only on a mismatch.
@@ -97,7 +96,6 @@ impl WatchdogState {
             if on { EXPECTED_ON } else { EXPECTED_OFF },
             Ordering::Relaxed,
         );
-        crate::cursor_badge::set_visible(on);
         etp_ffi::repeat_filter::set_active(on);
         self.verify_now(on);
     }
@@ -131,8 +129,8 @@ impl WatchdogState {
         self.mark_tap_now();
     }
 
-    /// Master switch moved (startup or settings apply): unmanaged means hands
-    /// off. Any transition also hides the cursor badge.
+    /// Managed state changed (startup config, or a future frontend call):
+    /// unmanaged means hands off.
     ///
     /// Turning the feature off **while the layer was held** is a special case:
     /// the engine reload removes the layer entirely, so the physical key
@@ -142,12 +140,6 @@ impl WatchdogState {
     /// before going unmanaged. The query guard keeps a blind tap from
     /// *switching the touchpad on* when it is already off.
     pub fn set_managed(&self, managed: bool) {
-        // The master switch's single write point: UI, tray, and quit paths
-        // all read this.
-        crate::MASTER_SWITCH.store(managed, Ordering::Relaxed);
-        // A master-switch transition always hides the badge: the layer is
-        // either gone (feature off) or about to be idle-off.
-        crate::cursor_badge::set_visible(false);
         etp_ffi::repeat_filter::set_active(false);
         if managed {
             self.expected.store(EXPECTED_OFF, Ordering::Relaxed);
@@ -161,13 +153,6 @@ impl WatchdogState {
                 log::error!("release tap after unmanaging failed: {e}");
             }
         }
-    }
-
-    /// Whether the watchdog currently believes the touchpad must be on (the
-    /// tray quit path uses this to leave the system in the off state).
-    #[must_use]
-    pub fn expected_on(&self) -> bool {
-        self.expected.load(Ordering::Relaxed) == EXPECTED_ON
     }
 
     /// Run the watchdog loop on the current thread: process layer-change

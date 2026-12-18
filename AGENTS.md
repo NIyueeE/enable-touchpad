@@ -19,7 +19,9 @@ Before touching anything, verify three things:
    git config core.hooksPath githooks
    ```
 
-2. **hook dependencies are installed** — four external tools must be on PATH:
+2. **check tools are installed** — four external tools must be on PATH
+   (`cargo-outdated` is for the advisory `just freshness` recipe and the
+   scheduled security workflow):
 
    ```bash
    command -v cargo-machete cargo-audit cargo-outdated cargo-deny
@@ -63,15 +65,20 @@ code-level.**
   2. **upstream problems** — false positives, macro/derive-generated code, or
      audit noise from dependencies themselves (e.g. RustSec unmaintained
      notices).
-- All other audits and extra checks (machete, audit, deny, outdated,
-  docs-sync, and anything added later) follow the **same discipline**: fix if
+- All other audits and extra checks (machete, audit, deny, docs-sync, and
+  anything added later) follow the **same discipline**: fix if
   fixable; waive only as above when truly unfixable. Never delete, comment
   out, or bypass a check.
-- The chain has two layers: **fast gates** (`githooks/pre-commit`: fmt /
-  secrets / machete / docs / clippy) run on commit, **heavy gates**
-  (`githooks/pre-push`: audit / deny / outdated / test) run on push; CI runs
-  the whole chain via `just check`. All three are "the checks" and bound by
-  this discipline.
+- The chain has three local moments: **fast gates** (`githooks/pre-commit`:
+  fmt / secrets / machete / docs / clippy) run on commit, **heavy gates**
+  (`githooks/pre-push`: audit / deny / test) run on push, and the **release
+  review** (`githooks/pre-tag`: tag↔version, changelog shape, clean tree,
+  advisory checklist) runs on a `v*` tag. CI runs the context-free gates
+  (`just verify`, `just deps`, `just build-release`, `just image`) plus
+  macOS/Windows tests and workflow/hook lint; a scheduled security workflow
+  re-checks advisories on an unchanged tree. The release review is not part of
+  `just check`.
+  All of them are "the checks" and bound by this discipline.
 
 ## 3. Before every commit: docs ↔ code alignment (every commit)
 
@@ -79,21 +86,28 @@ code-level.**
   - lint tables in docs/lint-policy.md / docs/lint-policy.zh.md ↔
     `[lints]` in `Cargo.toml`;
   - gate tables in docs/checks.md / docs/checks.zh.md ↔ the actual commands in
-    both hooks (`githooks/pre-commit` and `githooks/pre-push`);
+    the hooks (`githooks/pre-commit`, `githooks/pre-push` and
+    `githooks/pre-tag`);
   - README.md / README.zh.md as landing pages: quick-start commands, docs
     index links, and feature claims still hold;
   - toolchain description ↔ `rust-toolchain.toml`; layout ↔
     docs/structure(.zh).md; command examples; version numbers;
   - source doc comments (`//!` / `///`) ↔ actual behavior.
-- Docs are bilingual pairs (`*.md` + `*.zh.md`) and must change together;
-  never update one language only.
+- **Mirror scope.** Every page under `docs/` (`*.md` + `*.zh.md`) and the
+  README pair are bilingual and must change together; never update one
+  language only. Repository meta files (`AGENTS.md`, `HANDOFF.md`,
+  `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`) are English-only by
+  decision — do not create `*.zh.md` for them.
 - Changing lint config or the check chain requires syncing the affected docs
   pages, both READMEs, and this file **in the same commit**.
 - The mechanical part is automated in `githooks/check-docs`, wired into the
   pre-commit chain. It only covers greppable invariants (hook commands ↔
-  docs/checks, lint names ↔ docs/lint-policy, edition, channel, just recipes,
-  README docs index, CI entry, CHANGELOG extraction, test-build entry,
-  secret-scan gate).
+  docs/checks in both directions, lint names ↔ docs/lint-policy, edition,
+  channel, just recipes cited by live pages, README docs index, mirror
+  completeness and heading parity, CI/release/security/GHCR wiring,
+  composite actions, target matrix, SBOM and attestation wiring, CHANGELOG
+  extraction and skeleton, test-build entry, release profile, image recipe,
+  secret-scan and pre-tag wiring).
   **Semantic alignment** (outdated prose, runnable examples, consistent tone)
   cannot be mechanized — it stays with the agent or a human reviewer.
 
@@ -117,28 +131,63 @@ code-level.**
 - `CHANGELOG.md` is the **single source of release notes**, maintained in
   [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format and
   following [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-- During development, record notable changes under `## [Unreleased]`.
+- During development, record notable changes under `## [Unreleased]` — or in
+  the upcoming release's dated section once it exists and that release is
+  being prepared.
 - Before tagging, move that content into a dated section:
   `## [x.y.z] - YYYY-MM-DD` (the git tag is the same version with a `v`
   prefix, e.g. `v0.2.0`).
 - Pushing a `v*` tag triggers `.github/workflows/release.yml`, which:
-  1. extracts the section matching the tag from `CHANGELOG.md` and uses it as
-     the release notes,
-  2. creates the GitHub Release,
-  3. builds and attaches archives for three targets (x86_64-linux-gnu,
-     aarch64-macOS, x86_64-windows-msvc).
-- A missing or empty changelog section **fails the release**. Fix: add the
-  section, delete and re-push the tag. Never hand-edit release notes on
-  GitHub; the changelog is the source.
+  1. proves the tag commit is on `main`, verifies `Cargo.lock` with `--locked`,
+     and re-runs `just verify` and `just deps`,
+  2. creates a **draft** GitHub Release from the matching `CHANGELOG.md`
+     section,
+  3. builds the five target archives (Linux x86_64/arm64 static musl, macOS
+     arm64/x86_64, Windows x86_64) with SHA-256 checksums, generates a
+     CycloneDX SBOM and build attestations, and builds/smoke-tests/pushes the
+     `ghcr.io` image,
+  4. publishes the draft only after every artifact is ready.
+- Release targets and the binary name are data, not workflow literals:
+  `.github/targets.json` holds the target matrix, and the release/test-build
+  plan jobs read the package name from `Cargo.toml`.
+- The `publish` job runs in the `release` environment. Configure required
+  reviewers on that environment to make a public release wait for approval;
+  the draft and all assets exist before the job starts.
+- A missing, duplicated, undated or empty changelog section **fails the
+  release**. Fix: add or correct the section, delete and re-push the tag.
+  Never hand-edit release notes on GitHub; the changelog is the source.
+- **Run the review before creating a tag.** `just tag-check` runs
+  `githooks/pre-tag` without tagging; `just tag` runs it and creates the
+  annotated tag only after it passes. `githooks/pre-push` runs the same review
+  for every `v*` tag in a push, against the tag's commit. A tag-only push
+  stops after the review; the tagged commit's heavy gates ran on its branch
+  push, so run `just check` on the commit first if it never went through one.
+- The review checks: tag name ↔ `Cargo.toml` version, `Cargo.lock` sync,
+  exactly one dated `## [x.y.z] - YYYY-MM-DD` section with prose and an empty
+  `[Unreleased]`, a clean working tree and an absent tag (local mode), plus an
+  advisory checklist. `release.yml` re-enforces the version, changelog,
+  ancestry, lock and gate invariants remotely; a failed platform or image
+  leaves a draft, never a partial public release.
+- **Tag the release state.** Create the tag on the commit that contains the
+  version, the changelog section and the release-state docs. A docs commit
+  pushed after the tag is outside that release. If a published tag is wrong,
+  treat the fix as a re-release and get explicit approval.
+- **Pre-releases are supported.** A SemVer tag with a prerelease suffix
+  (`vX.Y.Z-rc.N`) is marked as a GitHub prerelease, is not marked "Latest",
+  and does not move the GHCR `latest` tag; only its version tag is pushed.
+  Stable tags set both "Latest" markers. The release profile and `--locked`
+  build apply to every target.
 - **Tag-push policy: no casual release pushes.** Commits are always allowed —
   the fast gates guard them and they trigger nothing public. Pushing a `v*`
   tag is a deliberate release act; **all** of the following must hold before
   pushing one:
   1. an explicit human request (agents must never create release tags on
      their own initiative);
-  2. `version` in `Cargo.toml` equals the tag version;
-  3. a dated `## [x.y.z] - YYYY-MM-DD` section exists in `CHANGELOG.md`;
-  4. `just check` is green on the tagged commit.
+  2. `version` in `Cargo.toml` equals the tag version, and `Cargo.lock` is
+     in sync;
+  3. exactly one dated `## [x.y.z] - YYYY-MM-DD` section exists in
+     `CHANGELOG.md`, with prose, and `[Unreleased]` is empty;
+  4. `just check` is green on the tagged commit (and `just tag-check` passes).
   Re-tagging is allowed only to fix a failed release (delete the tag, fix,
   re-push). For verifying a commit without releasing, use CD test builds (§6).
 
@@ -146,7 +195,7 @@ code-level.**
 
 - `.github/workflows/test-build.yml` builds **test artifacts** from any
   commit without creating a release: dispatch it manually from the Actions
-  tab, choose a `ref` (commit SHA, branch, or tag) and `targets`
+  tab, choose a `ref` (full commit SHA, branch, or tag) and `targets`
   (`linux`, `macos`, `windows`).
 - Artifacts are ephemeral (7-day retention) and are never a Release — do not
   hand out release links for them, and do not reference them in the
@@ -155,15 +204,14 @@ code-level.**
   before tagging (§5), and reproducing platform-specific issues on an exact
   commit.
 
-## 7. Renaming a fork of this project
+## 7. Deriving a new project from this template
 
-- This repository is now the `enable-touchpad` project. If a fork renames
-  itself, follow the rename checklist in docs/using-this-template.md. The
-  traps that break automation if missed:
-  1. `Cargo.toml` — `name` / `repository`;
-  2. `.github/workflows/release.yml` — `bin: enable-touchpad`;
-  3. `.github/workflows/test-build.yml` — artifact paths
-     `enable-touchpad` / `enable-touchpad.exe`.
+- Click **Use this template**, then follow the rename checklist in
+  docs/using-this-template.md. The main trap is `Cargo.toml`: `name` drives the
+  binary, release archive names, test-build artifact paths and the image build
+  arg; `repository` drives the docs and links. `tests/cli.rs` derives its
+  binary env name from `CARGO_PKG_NAME`, and the release and test-build
+  workflows read the package name from `Cargo.toml`.
 - After renaming: `just setup` → `just check` → first commit (the pre-commit
   gate runs automatically and `just check` is the safety net for anything
   missed).
@@ -172,19 +220,28 @@ code-level.**
 ## 8. Day-to-day operations
 
 - commit → fast gates; push to a branch → heavy gates; **push of a `v*` tag →
-  release (§5, deliberate)**; PR or push to `main` → CI runs the identical
-  chain; branch protection on `main` requires the `full check chain` check,
-  forbids force-pushes, and auto-deletes merged branches.
-- Formatting: `just fmt` auto-fixes; `just check` rehearses the whole chain
-  before committing.
+  release review, then release (§5, deliberate)**; a docs-only commit or push
+  takes the two-gate path (`githooks/docs-only`). PR or push to `main` → CI
+  classifies the change set: code runs the secret scan, `just verify`,
+  `just build-release`, `just deps`, `just image`, macOS/Windows tests and
+  workflow/hook lint; docs run the secret scan and the docs gate. CI, release
+  and test-build share `.github/actions/rust-setup` and
+  `.github/actions/rust-gates`.
+  The always-present `full check chain` job is the required check, so a
+  docs-only PR is not blocked by a missing context. Branch protection on
+  `main` requires that check, forbids force-pushes, and auto-deletes merged
+  branches. A weekly security workflow re-checks advisories without a push.
+- Formatting: `just fmt` auto-fixes; `just check` rehearses the local hooks
+  before committing; `just verify` runs the deterministic CI/release subset.
 - Dependencies: add or remove them only through cargo — `cargo add` (add
   `--dev` for dev-dependencies, `--package` in workspaces) and
   `cargo remove`. Never hand-edit the `[dependencies]` / `[dev-dependencies]`
   tables in `Cargo.toml`: `cargo add` resolves a compatible version
   requirement and updates `Cargo.lock` in the same step, avoiding
   hand-written specs that drift from the lock or trip the dependency gates.
-- Maintenance: Dependabot opens weekly updates for GitHub Actions and cargo
-  dependencies; they merge only with CI green.
+- Maintenance: Dependabot opens grouped weekly updates for GitHub Actions and
+  cargo dependencies; they merge only with CI green. `cargo outdated` is
+  advisory in the scheduled security workflow, not a blocking gate.
 - Security reports go through GitHub's private vulnerability reporting
   (SECURITY.md), never public issues.
 
@@ -199,8 +256,10 @@ code-level.**
   to a branch.
 - **No drive-by dependency upgrades.** Upgrades are Dependabot's job (or a
   dedicated commit); never bundle them into feature work — keep bisect clean.
-- **CHANGELOG as you go.** A user-visible change and its `## [Unreleased]`
-  entry land in the same commit; never backfill at release time (§5).
+- **CHANGELOG as you go.** A user-visible change and its entry in the current
+  release section (`## [Unreleased]`, or the upcoming release's dated section
+  while it is being prepared) land in the same commit; never backfill at
+  release time (§5).
 - **Prove it, don't assume it.** Every "it works" claim must be backed by
   real command output from this session; no output, no claim.
 - **No corpses.** Commented-out code and `todo!()` stubs get removed, not
@@ -222,14 +281,16 @@ code-level.**
 
 | Question | Where |
 |----------|-------|
-| How to rename a fork of this project | docs/using-this-template.md |
+| How to derive and rename a new project | docs/using-this-template.md |
 | What each gate runs, how to handle a block | docs/checks.md |
 | Lint levels and waiver rules | docs/lint-policy.md |
 | Release mechanics, test builds | docs/release.md |
 | What every file in this repo is for | docs/structure.md |
 | Current working state, decisions, open threads | HANDOFF.md |
 
-Every page has a `*.zh.md` counterpart; §3 governs their sync.
+Every page under `docs/` has a `*.zh.md` counterpart, and the README pair is
+mirrored; repository meta files (`AGENTS.md`, `HANDOFF.md`, `CONTRIBUTING.md`,
+`SECURITY.md`, `CHANGELOG.md`) are English-only. §3 governs the sync.
 
 ## 11. One-line summary
 

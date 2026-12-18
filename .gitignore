@@ -1,1 +1,10 @@
 /target
+
+# release.yml stages the musl binary here for the GHCR image
+/bin/
+
+# release.yml generates the CycloneDX SBOM here
+/sbom.cdx.json
+
+# cargo-cyclonedx also emits one SBOM per workspace member
+/*/sbom.cdx.json

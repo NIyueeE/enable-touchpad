@@ -7,7 +7,7 @@ pub const KEY_NONE: &str = "none";
 /// never be a binding inside the layer.
 pub const HOLD_KEY: &str = "CapsLock";
 
-/// `Escape` cancels an in-progress key capture in the UI and is not bindable.
+/// `Escape` is reserved for interactive configuration UIs and is not bindable.
 pub const CANCEL_KEY: &str = "Escape";
 
 /// Bindable keyboard codes with their display labels.

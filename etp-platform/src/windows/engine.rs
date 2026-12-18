@@ -25,12 +25,12 @@ use std::sync::mpsc::sync_channel;
 use std::time::Duration;
 
 /// Fixed loopback port of the embedded kanata TCP server. Internal control
-/// channel only — never exposed in the UI.
+/// channel only — never exposed to a frontend.
 const INTERNAL_PORT: u16 = 5829;
 
-/// Bound on the control-channel waits. The settings UI calls `apply_config`
-/// synchronously on the UI thread, so a hung connection must fail fast
-/// instead of freezing the window forever.
+/// Bound on the control-channel waits. Config application is synchronous and
+/// a future frontend may call it from its UI thread, so a hung connection
+/// must fail fast instead of freezing the caller.
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Delay before the layer monitor retries a failed connection.

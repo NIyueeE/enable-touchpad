@@ -1,76 +1,89 @@
 # enable-touchpad
 
-> 按住一个键,触摸板临时恢复;松开后,触摸板再次软关闭。
+> 按住一个键，触摸板临时恢复；松开后，触摸板再次软关闭。
 
 [![CI](https://github.com/NIyueeE/enable-touchpad/actions/workflows/ci.yml/badge.svg)](https://github.com/NIyueeE/enable-touchpad/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE)
 
 [English](README.md) | [简体中文](README.zh.md)
 
-`enable-touchpad` 是一个 Windows 托盘小工具,适合平时关闭触摸板、但又偶尔
-需要短暂使用它的人。
+`enable-touchpad` 是面向 Windows 11 的无界面后端，适合平时关闭触摸板、但偶尔
+需要短暂使用它的人。它以库的形式内嵌 kanata，监听配置的层键，并让官方精确式
+触摸板状态与该按键保持一致。
 
-按住层键(默认 CapsLock)时,触摸板可用;松开后,触摸板回到关闭状态。它
-就像一个“触摸板临时开关”,不需要每次都进系统设置里来回切换。
+本仓库是基于当前
+[rust-agents-template](https://github.com/NIyueeE/rust-agents-template)
+基础设施完成的后端迁移。托盘图标、设置窗口和光标徽标已移除；前端的技术栈与
+框架正在重新考虑，之后单独设计。
 
-> **平台:Windows 11(已适配)。** 需要精确式触摸板;其他平台尚未支持。
+> **平台：仅 Windows 11。** 需要精确式触摸板；其他目标会编译一个报告"后端
+> 不可用"的占位程序。
 
-## 它解决什么问题
+## 后端范围
 
-很多人会关闭触摸板,避免打字或使用鼠标时误触。但真正需要触摸板时,又得
-打开 Windows 设置去找开关。
+- **内嵌层引擎** —— kanata 在进程内运行；按住层键会激活鼠标层，触摸板软开关
+  由系统通过 `SendInput` 注入的 Ctrl+Win+F24 组合键完成。
+- **状态看门狗** —— 周期读取官方触摸板状态，并用同一个软开关纠正，因此松开
+  层键或外部改动都不会把触摸板留在错误状态。总开关保存在 `feature_enabled`
+  中，关闭时把触摸板交还系统。
+- **输入修正** —— 命名互斥体单实例保护，以及第二个低级键盘钩子：在鼠标层
+  激活期间吞掉层键的自动重复。
+- **本构建不含界面** —— 没有托盘图标，也没有设置窗口。配置入口是
+  `%APPDATA%\enable-touchpad\config.json`，首次运行会写入默认值；修改后需
+  重启后端。
 
-这个工具把这件事变成一个按键动作:
+## 环境要求与限制
 
-- 按住层键 → 触摸板开启
-- 松开层键 → 触摸板再次关闭
-- 退出程序 → 触摸板交还给系统
+- Windows 11 与精确式触摸板；通常需要以管理员身份运行，才能安装低级键盘钩子。
+- 工具依赖系统/驱动绑定到 Ctrl+Win+F24 软开关的行为，本身不会禁用或卸载设备。
+- 机器上没有该软开关时，后端会记录原因，看门狗保持静默。
+- Linux 与 macOS 产物只是模板跨平台流水线的占位程序，不是可用后端。
 
-## 工作方式
+## 快速开始
 
-程序监听一个配置好的层键。按住时启用鼠标层;松开时再次发送软关闭动作。
-它还会检查官方的精确式触摸板状态,并在层键未按住时纠正状态漂移。
+```bash
+git clone https://github.com/NIyueeE/enable-touchpad.git
+cd enable-touchpad
 
-它**不会**卸载或禁用设备本身,只在运行期间做软切换。
+# 每个 clone 一次：激活 hook + 安装缺失工具
+just setup   # (或手动：git config core.hooksPath githooks)
 
-## 使用方法
+cargo run
+```
 
-1. 下载或构建 Windows 可执行文件。
-2. **以管理员身份运行**。
-3. 在托盘找到程序图标。
-4. 按住配置的层键(默认 CapsLock)即可启用触摸板。
-5. 松开该键,触摸板会再次软关闭。
-6. 右键托盘图标 → `打开设置`,可修改按键绑定或关闭主开关。
+在 Windows 上以管理员身份启动。按住 `CapsLock`（默认层键）启用触摸板，松开
+后再次软关闭。`enable-touchpad --version` 打印版本；日志位于
+`%APPDATA%\enable-touchpad\enable-touchpad.log`。
 
-按住层键期间,鼠标光标右下角会钉一枚小徽标提示层已激活(点击穿透,不影响鼠标操作)。设置会即时热生效,不需要重启应用。
+## 文档
 
-## 配置
+| 文档 | 内容 |
+|------|------|
+| [docs/using-this-template.zh.md](docs/using-this-template.zh.md) | 从本模板派生新项目：改名清单 |
+| [docs/checks.zh.md](docs/checks.zh.md) | 检查门、仅文档路径、分层 hook、CI |
+| [docs/lint-policy.zh.md](docs/lint-policy.zh.md) | 每条 lint 与级别、放行规则 |
+| [docs/release.zh.md](docs/release.zh.md) | 标签审查，以及归档、校验和与 GHCR 镜像 |
+| [docs/structure.zh.md](docs/structure.zh.md) | 仓库里每个文件的用途 |
+| [HANDOFF.md](HANDOFF.md) | 交接文档：当前工作状态、决策与开放事项 |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | 如何参与贡献 |
+| [SECURITY.md](SECURITY.md) | 漏洞报告 |
+| [AGENTS.md](AGENTS.md) | AI 编码代理（以及人类）的守则 |
 
-- 可为鼠标左/中/右键以及 CapsLock 层动作绑定自己的按键。
-- 按键通过直接按下捕获,而不是从下拉框里选。
-- 主开关关闭后,触摸板完全交还给 Windows。
-- 配置保存在 `%APPDATA%\enable-touchpad\`。
-- 日志也保存在 `%APPDATA%\enable-touchpad\`。
-
-## 要求与限制
-
-- 需要 Windows 11 和精确式触摸板。
-- 依赖系统/触摸板驱动对软切换行为的支持。
-- 如果机器上软切换不可用,程序会记录日志,不会假装工作。
-- 其他平台尚未支持。
+`docs/` 下每个页面都有对应的 English 版本；README 也是中英成对。仓库元文件
+（`AGENTS.md`、`HANDOFF.md`、`CONTRIBUTING.md`、`SECURITY.md`、`CHANGELOG.md`）
+只提供英文。
 
 ## 项目说明
 
-本项目使用 Rust 2024 edition 与稳定工具链
-(`rust-toolchain.toml` 声明 `channel = "stable"`)。本地开发时,
-用 `git config core.hooksPath githooks`(或 `just setup`)启用 hook,
-用 `just check` 跑全链。项目文档:
-`docs/using-this-template.zh.md`、`docs/checks.zh.md`、
-`docs/lint-policy.zh.md`、`docs/release.zh.md`、`docs/structure.zh.md`
-和 `HANDOFF.md`。
+使用 stable 工具链上的 Rust 2024 edition（`rust-toolchain.toml` 声明
+`channel = "stable"`）。本地开发通过 `git config core.hooksPath githooks`
+（或 `just setup`）启用 hook，完整检查链用 `just check`。基础设施沿用
+rust-agents-template：共享的 CI composite action、五目标发布矩阵、先创建
+draft 再发布的流程（含 SBOM 与 attestation）、GHCR 镜像，以及 `just verify` /
+`just deps` / `just build-release` / `just image` 配方。
 
-## 许可证
+## 许可
 
-基于 MIT OR Apache-2.0 许可证分发,详情见 [`LICENSE`](LICENSE)。
+基于 MIT OR Apache-2.0 许可分发。详见 [`LICENSE`](LICENSE)。
 
-© 2026 NIyueeE(100502009+NIyueeE@users.noreply.github.com)
+© 2026 NIyueeE (100502009+NIyueeE@users.noreply.github.com)

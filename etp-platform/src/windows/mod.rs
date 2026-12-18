@@ -1,7 +1,6 @@
 //! Windows platform adapter: embedded kanata input engine plus the Win32
-//! precision-touchpad state query. UI/tray are NOT here — they live in the
-//! application layer, which programs against the [`Platform`](super::Platform)
-//! trait.
+//! precision-touchpad state query. Frontend code is not here; this layer only
+//! implements the [`Platform`](super::Platform) surface.
 
 mod engine;
 

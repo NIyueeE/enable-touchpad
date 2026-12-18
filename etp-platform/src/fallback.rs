@@ -1,8 +1,8 @@
 //! Non-Windows fallback adapter.
 //!
-//! The demo currently only ships a Windows adapter. This fallback keeps the
-//! crate compiling and the host-side Linux gates green; it is the seed for
-//! future Linux/macOS adapters.
+//! This build only ships a Windows adapter. The fallback keeps the crate
+//! compiling and the host-side Linux gates green; it is the seed for future
+//! Linux/macOS adapters.
 
 use super::{Platform, PlatformError};
 use etp_core::AppConfig;

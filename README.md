@@ -8,81 +8,92 @@
 
 [English](README.md) | [简体中文](README.zh.md)
 
-`enable-touchpad` is a small Windows tray utility for people who keep the
-touchpad disabled most of the time, but still want it back for a few seconds
-when they actually need it.
+`enable-touchpad` is the headless Windows 11 backend for people who keep the
+touchpad disabled most of the time but still want it back for a few seconds
+when they need it. It embeds kanata as a library, watches the configured
+layer key and keeps the official precision-touchpad state in sync with that
+key.
 
-Press and hold the layer key (CapsLock by default): the touchpad becomes
-usable. Release the key: the touchpad goes back to its disabled state. There
-is no permanent mode to remember and nothing to uninstall — it behaves like a
-momentary switch for the touchpad.
+This repository is the backend-only migration onto the current
+[rust-agents-template](https://github.com/NIyueeE/rust-agents-template)
+infrastructure. The tray icon, settings window and cursor badge were removed;
+the frontend technology and framework are being reconsidered and will be
+designed separately.
 
-> **Platform: Windows 11 (adapted).** A precision touchpad is required; other
-> platforms are planned.
+> **Platform: Windows 11 only.** A precision touchpad is required. Other
+> targets compile a stub that reports the missing backend.
 
-## Why this exists
+## Backend scope
 
-Some users disable the touchpad to avoid accidental cursor jumps while typing
-or using a mouse. The annoyance is that re-enabling it normally means digging
-through Windows settings every time.
-
-This tool turns that into a single held key:
-
-- hold the key → touchpad on
-- release the key → touchpad off again
-- close the tray app → the touchpad belongs to the system again
-
-## How it works
-
-The app watches a configured layer key. While that key is held, it activates a
-mouse layer; when released, it sends the soft-disable action again. It also
-watches the official precision-touchpad state and corrects drift while the
-key is not held.
-
-It does **not** disable or uninstall any device. The touchpad is only
-soft-toggled while the tool is running.
-
-## Usage
-
-1. Download or build the Windows executable.
-2. Run it **as administrator**.
-3. Look for the tray icon.
-4. Hold the configured layer key (default: `CapsLock`) to enable the touchpad.
-5. Release it to soft-disable the touchpad again.
-6. Right-click the tray icon → `打开设置` to change bindings or turn the
-   master switch off.
-
-While the layer key is held, a small badge pinned to the bottom-right of
-the mouse cursor shows the layer is active (click-through, never grabs
-the mouse). Settings are hot-applied; you do not need to restart the app
-after saving.
-
-## Configuration
-
-- Bind your own keys for left / middle / right mouse actions and the
-  CapsLock-layer action.
-- Keys are captured directly from the keyboard instead of picked from a
-  dropdown.
-- Turn the master switch off to leave the touchpad entirely to Windows.
-- Config lives under `%APPDATA%\enable-touchpad\`.
-- Logs also live under `%APPDATA%\enable-touchpad\`.
+- **Embedded layer engine** — kanata runs in-process; holding the layer key
+  activates the mouse layer, and the soft touchpad toggle is the system's
+  Ctrl+Win+F24 chord injected through `SendInput`.
+- **State watchdog** — the official touchpad state is sampled and corrected
+  with the same soft toggle, so a layer release or an external change cannot
+  leave the touchpad in the wrong state. The master switch lives in
+  `feature_enabled` and leaves the touchpad to the system when off.
+- **Input fixes** — a named-mutex single-instance guard and a second
+  low-level keyboard hook that eats layer-key auto-repeats while the mouse
+  layer is active.
+- **No UI in this build** — there is no tray icon or settings window. The
+  JSON file at `%APPDATA%\enable-touchpad\config.json` is the configuration
+  surface and is created with defaults on first run. Restart the backend
+  after editing it.
 
 ## Requirements and limits
 
-- Windows 11 and a precision touchpad.
-- The tool relies on the system/driver behavior bound to its soft toggle.
-- If the soft toggle is not available on your machine, the app logs the
-  condition and does not pretend to work.
-- Other platforms are not supported yet.
+- Windows 11 and a precision touchpad; the process is normally run as
+  administrator so the low-level keyboard hook can be installed.
+- The tool relies on the system/driver behaviour bound to the Ctrl+Win+F24
+  soft toggle. It never disables or uninstalls a device.
+- If the soft toggle is unavailable on a machine, the backend logs the
+  condition and the watchdog stays inert.
+- Linux and macOS artifacts are stubs for the template's cross-platform
+  pipeline, not working backends.
+
+## Quick start
+
+```bash
+git clone https://github.com/NIyueeE/enable-touchpad.git
+cd enable-touchpad
+
+# one-time setup per clone: activate hooks + install missing tools
+just setup   # (or manually: git config core.hooksPath githooks)
+
+cargo run
+```
+
+On Windows, start it elevated. Hold `CapsLock` (default) to enable the
+touchpad, release it to soft-disable it again. `enable-touchpad --version`
+prints the binary version. Logs go to `%APPDATA%\enable-touchpad\enable-touchpad.log`.
+
+## Documentation
+
+| Document | Content |
+|----------|---------|
+| [docs/using-this-template.md](docs/using-this-template.md) | derive a new project: the rename checklist |
+| [docs/checks.md](docs/checks.md) | the gates, docs-only path, layered hooks, CI |
+| [docs/lint-policy.md](docs/lint-policy.md) | every lint and its level, waiver rules |
+| [docs/release.md](docs/release.md) | tag review, then archives, checksums and GHCR image |
+| [docs/structure.md](docs/structure.md) | what every file in this repo is for |
+| [HANDOFF.md](HANDOFF.md) | agent handoff: current state, decisions, open threads |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | how to contribute |
+| [SECURITY.md](SECURITY.md) | reporting vulnerabilities |
+| [AGENTS.md](AGENTS.md) | rules for AI coding agents (and humans) |
+
+Every page under `docs/` has a `*.zh.md` 简体中文 counterpart; the README pair
+is mirrored too. Repository meta files (`AGENTS.md`, `HANDOFF.md`,
+`CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`) are English-only.
 
 ## Project notes
 
 Built with the Rust 2024 edition on the stable toolchain
 (`rust-toolchain.toml` declares `channel = "stable"`). For local development,
 hooks are enabled with `git config core.hooksPath githooks` (or `just setup`),
-and the full chain runs with `just check`. Project docs:
-`docs/using-this-template.md`, `docs/checks.md`, `docs/lint-policy.md`,
-`docs/release.md`, `docs/structure.md`, and `HANDOFF.md`.
+and the full chain runs with `just check`. The infrastructure follows the
+rust-agents-template: shared CI actions, a five-target release matrix, a
+draft-first release with SBOM and attestations, a GHCR image, and the
+`just verify` / `just deps` / `just build-release` / `just image` recipes.
 
 ## License
 

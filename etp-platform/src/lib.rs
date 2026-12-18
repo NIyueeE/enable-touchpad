@@ -20,7 +20,7 @@ pub use traits::Platform;
 /// Returns the platform adapter for the current target.
 ///
 /// The returned reference is `'static` and lives for the process lifetime, so
-/// every thread (UI, tray, watchdog, engine) can share it.
+/// every backend thread (watchdog, engine) can share it.
 #[must_use]
 pub fn current() -> &'static dyn Platform {
     #[cfg(windows)]

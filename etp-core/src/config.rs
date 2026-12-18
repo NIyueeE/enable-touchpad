@@ -1,4 +1,4 @@
-//! Configuration model for the enable-touchpad settings page.
+//! Configuration model for the enable-touchpad backend.
 //!
 //! Binding values are W3C `KeyboardEvent.code` strings (`"KeyQ"`, `"AltLeft"`,
 //! `"F5"`). kanata's parser accepts these verbatim (see `str_to_oscode` in

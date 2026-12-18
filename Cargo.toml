@@ -2,7 +2,7 @@
 name = "enable-touchpad"
 version = "0.1.0"
 edition = "2024"
-description = "Windows 11 precision-touchpad utility with an embedded kanata layer engine and a layered multi-platform architecture."
+description = "Headless Windows 11 touchpad backend with an embedded kanata layer engine."
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/NIyueeE/enable-touchpad"
 
@@ -11,9 +11,13 @@ members = [".", "etp-core", "etp-platform", "etp-ffi"]
 default-members = [".", "etp-core", "etp-platform", "etp-ffi"]
 resolver = "3"
 
-[dependencies]
-etp-core = { version = "0.1.0", path = "etp-core" }
-etp-platform = { version = "0.1.0", path = "etp-platform" }
+# Distribution binaries: thin LTO, one codegen unit, abort on panic, stripped
+# symbols. The dev profile stays fast for the inner loop.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
 
 [lints.rust]
 unsafe_code = "forbid"
@@ -28,13 +32,11 @@ dbg_macro = "deny"
 todo = "warn"
 
 [target."cfg(windows)".dependencies]
-base64 = "0.23.1"
-dioxus = { version = "0.7.10", features = ["desktop"] }
+etp-core = { version = "0.1.0", path = "etp-core" }
 etp-ffi = { version = "0.1.0", path = "etp-ffi" }
+etp-platform = { version = "0.1.0", path = "etp-platform" }
 log = "0.4.34"
-png = "0.18.1"
 simplelog = "0.12.2"
-tray-icon = "0.24.2"
 
 [build-dependencies]
 winresource = "0.1.31"
