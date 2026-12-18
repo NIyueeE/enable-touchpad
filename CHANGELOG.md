@@ -108,6 +108,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   idle sampling is 250 ms. Generated configs enable kanata's
   `windows-sync-keystates yes` so missed key releases are cleared; layer events
   are logged, and repeat-filter keys update only after a confirmed reload.
+- **Compact settings footer** — removed the always-visible closing-to-tray
+  sentence and its footer row. Paused/unavailable guidance shares the existing
+  message row only when no form feedback is present; the footer is about 27 px
+  shorter.
 - Updated locked dependencies flagged by cargo-deny: serde_json 1.0.157,
   serde 1.0.230, clipboard-win 5.5.0 and pin-project-lite 0.2.19 clear new
   advisories and yanked-version errors.

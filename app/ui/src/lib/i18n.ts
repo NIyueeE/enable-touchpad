@@ -40,9 +40,8 @@ export interface Messages {
     statusPaused: string;
     statusUnavailable: string;
     statusLayerActive: string;
-    footerClosing: string;
-    footerPaused: string;
-    footerUnavailable: string;
+    hintPaused: string;
+    hintUnavailable: string;
     languageLabel: string;
     languageAuto: string;
     languageEnglish: string;
@@ -98,9 +97,8 @@ const EN: Messages = {
     statusPaused: "Paused",
     statusUnavailable: "Unavailable",
     statusLayerActive: "Layer active",
-    footerClosing: "Closing this window keeps enable-touchpad in the tray.",
-    footerPaused: "Paused in the tray. Enable it there to use the mouse layer.",
-    footerUnavailable:
+    hintPaused: "Paused in the tray. Enable it there to use the mouse layer.",
+    hintUnavailable:
         "Touchpad control is unavailable. Check the log file for details.",
     languageLabel: "Interface language",
     languageAuto: "System",
@@ -154,9 +152,8 @@ const ZH: Messages = {
     statusPaused: "已暂停",
     statusUnavailable: "不可用",
     statusLayerActive: "鼠标层已激活",
-    footerClosing: "关闭此窗口后，enable-touchpad 会继续驻留托盘。",
-    footerPaused: "已在托盘中暂停。请在托盘启用后使用鼠标层。",
-    footerUnavailable: "触摸板控制不可用。请查看日志了解详情。",
+    hintPaused: "已在托盘中暂停。请在托盘启用后使用鼠标层。",
+    hintUnavailable: "触摸板控制不可用。请查看日志了解详情。",
     languageLabel: "界面语言",
     languageAuto: "跟随系统",
     languageEnglish: "English",

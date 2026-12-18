@@ -26,12 +26,12 @@ export function statusLabelFor(value: Status, messages: Messages): string {
     return messages.statusEnabled;
 }
 
-export function footerNoteFor(value: Status, messages: Messages): string {
+export function statusHintFor(value: Status, messages: Messages): string {
     if (!value.featureEnabled) {
-        return messages.footerPaused;
+        return messages.hintPaused;
     }
     if (!value.touchpadAvailable) {
-        return messages.footerUnavailable;
+        return messages.hintUnavailable;
     }
-    return messages.footerClosing;
+    return "";
 }

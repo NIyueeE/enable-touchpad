@@ -23,7 +23,7 @@
         parseDelay,
         settingsFromDraft,
     } from "./lib/settings";
-    import { footerNoteFor, statusKindFor, statusLabelFor } from "./lib/status";
+    import { statusHintFor, statusKindFor, statusLabelFor } from "./lib/status";
     import type {
         BackendSignal,
         BindingSlot,
@@ -100,6 +100,7 @@
     const delayPercent = $derived(percentOfRange(delay.value, limits));
     const statusKind = $derived(statusKindFor(status));
     const statusText = $derived(statusLabelFor(status, t));
+    const statusHint = $derived(statusHintFor(status, t));
 
     $effect(() => {
         document.documentElement.lang = t.htmlLang;
@@ -549,11 +550,14 @@
                 class="message"
                 class:message-success={feedback?.kind === "success"}
                 class:message-error={feedback?.kind === "error"}
+                class:message-warning={feedback === null &&
+                    statusHint !== "" &&
+                    statusKind === "unavailable"}
                 role={feedback?.kind === "error" ? "alert" : "status"}
                 aria-live="polite"
                 id={delay.error === null ? undefined : "delay-error"}
             >
-                {feedback?.text ?? ""}
+                {feedback?.text ?? statusHint}
             </p>
             <div class="actions">
                 <button
@@ -575,14 +579,6 @@
                     {saving ? t.saving : t.saveChanges}
                 </button>
             </div>
-            <p
-                class="footer-note"
-                class:footer-note-warning={status.featureEnabled &&
-                    !status.touchpadAvailable}
-                role="status"
-            >
-                {footerNoteFor(status, t)}
-            </p>
         </footer>
     </main>
 {/if}

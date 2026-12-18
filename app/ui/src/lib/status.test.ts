@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { messagesFor } from "./i18n";
-import { footerNoteFor, statusKindFor, statusLabelFor } from "./status";
+import { statusHintFor, statusKindFor, statusLabelFor } from "./status";
 import type { Status } from "./types";
 
 const en = messagesFor("en");
@@ -52,17 +52,17 @@ describe("settings status text", () => {
         );
     });
 
-    it("keeps guidance in the footer rather than adding a notice", () => {
-        expect(footerNoteFor(enabled, en)).toContain("keeps enable-touchpad");
-        expect(footerNoteFor(enabled, zh)).toContain("继续驻留托盘");
+    it("only shows paused or unavailable guidance in the message row", () => {
+        expect(statusHintFor(enabled, en)).toBe("");
+        expect(statusHintFor(enabled, zh)).toBe("");
         expect(
-            footerNoteFor({ ...enabled, featureEnabled: false }, en),
+            statusHintFor({ ...enabled, featureEnabled: false }, en),
         ).toContain("Paused in the tray");
         expect(
-            footerNoteFor({ ...enabled, touchpadAvailable: false }, en),
+            statusHintFor({ ...enabled, touchpadAvailable: false }, en),
         ).toContain("Check the log file");
         expect(
-            footerNoteFor({ ...enabled, touchpadAvailable: false }, zh),
+            statusHintFor({ ...enabled, touchpadAvailable: false }, zh),
         ).toContain("查看日志");
     });
 });

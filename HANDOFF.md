@@ -116,8 +116,10 @@ guard, repeat filter, release pipeline) is supporting implementation.
   `ms` unit, ±10 ms stepper disabled at the 50/1000 ms bounds and a range gauge,
   three click bindings captured by pressing a key, Esc cancels, inline
   duplicate/unsupported-key errors, save applies live, pause/unavailable
-  guidance in the footer, fatal error screen with Quit. Invalid delay text gets
-  an error border with its message in the footer row. The window is
+  guidance reuses the footer message row only when form feedback is empty, and
+  a fatal error screen with Quit. The always-present closing-to-tray sentence
+  and footer-note row are gone. Invalid delay text gets an error border with
+  its message in the footer message row. The window is
   464×640 with no master switch by design. Its status pill shows Paused,
   Unavailable, Active or Layer active and follows tray toggles and holds live.
   A compact language select in the header (System / English / 中文, 76px) sits
@@ -170,10 +172,12 @@ guard, repeat filter, release pipeline) is supporting implementation.
   selector previewing and saving in the preview backend) for active, paused,
   unavailable, layer-active and error states at 464×640; the normal states fit
   without scrolling, while the backend-error banner still causes content
-  scrolling. The dev container has no CJK fonts, so the preview draws Chinese as
-  missing-glyph boxes; glyph rendering needs the Windows test build. The
-  dark-theme tokens were rendered by overriding the CSS variables in that
-  preview; the normal path follows system
+  scrolling. The compact-footer pass confirmed the normal state has no footer
+  hint, the footer is ~58px (down from ~85px), and paused/unavailable guidance
+  fits the message row without growing it. The dev container has no CJK fonts,
+  so the preview draws Chinese as missing-glyph boxes; glyph rendering needs
+  the Windows test build. The dark-theme tokens were rendered by overriding the
+  CSS variables in that preview; the normal path follows system
   `prefers-color-scheme`. A Windows test build still needs the visual check,
   and real Windows runtime testing of the reload wakeup, tray Enable, config
   creation, tray icon states, system-language default, language override, theme
@@ -305,10 +309,13 @@ change.
 
 - The window is 464×640 CSS pixels. Active, paused, layer-active and
   touchpad-unavailable layouts fit without scrolling; a backend-error banner
-  can make the content scroll. Status guidance belongs in the header pill and
-  footer note. A full-width notice above the sections pushes the content down
-  and makes the right margin jump when a scrollbar appears. The `Layer active`
-  pill is about 113px wide and still fits beside the identity block.
+  can make the content scroll. Paused/unavailable guidance uses the existing
+  footer message row only when there is no form feedback; the normal state has
+  no footer hint. The footer is about 58px tall after removing the closing
+  sentence row (previously about 85px), so content gains ~27px. A full-width
+  notice above the sections would push the content down and make the right
+  margin jump when a scrollbar appears. The `Layer active` pill is about 113px
+  wide and still fits beside the identity block.
 - The language select shares the header tagline row. It is 76px wide and the
   header is 89px tall; with either language, the active, paused, unavailable
   and layer-active layouts still fit the 464×640 window without scrolling.
@@ -319,6 +326,10 @@ change.
   gauge. That row already reserves the button height, so an error does not
   change the content height or start a scrollbar. The input gets an error
   border and points to the message with `aria-describedby`.
+- Paused/unavailable guidance shares that message row when validation/success
+  feedback is empty. The guidance wraps to at most two lines (still within the
+  36px button row), so footer height stays ~58px; unavailable guidance uses the
+  warning color.
 - Keep the delay value and its unit as one centered group. The input is 76px
   wide inside a label that covers the whole field. A `ch`-based width was
   inconsistent in the Vite preview; the fixed width does not depend on font
