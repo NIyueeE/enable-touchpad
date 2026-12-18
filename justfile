@@ -23,10 +23,21 @@ setup:
         echo "setup: Node.js 22.12 or newer is required for the Tauri UI" >&2
         exit 1
     fi
+    if ! node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || (major === 22 && minor >= 12) ? 0 : 1)'; then
+        echo "setup: Node.js 22.12 or newer is required; found $(node --version)" >&2
+        exit 1
+    fi
+    echo "ok:      node $(node --version)"
     if ! command -v pnpm >/dev/null 2>&1; then
         echo "setup: pnpm 11 is required (corepack enable pnpm)" >&2
         exit 1
     fi
+    pnpm_version="$(pnpm --version)"
+    if [ "${pnpm_version%%.*}" != "11" ]; then
+        echo "setup: pnpm 11 is required; found $pnpm_version (corepack enable pnpm)" >&2
+        exit 1
+    fi
+    echo "ok:      pnpm $pnpm_version"
     echo "==> frontend dependencies"
     pnpm --dir app/ui install --frozen-lockfile
     echo "setup complete"

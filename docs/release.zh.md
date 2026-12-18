@@ -85,8 +85,9 @@ Release 发布。发布仍然由标签驱动。
 - 标签必须与 workspace 版本一致。`githooks/pre-tag` 在本地检查,
   `release.yml` 在标签上再检查一次;`[workspace.package]` 里的版本是唯一来源,
   `app/Cargo.toml` 继承它。
-- 发布归档与镜像使用调优后的 release profile。Linux 是
-  `x86_64-unknown-linux-musl`,macOS 是 `aarch64-apple-darwin`,Windows 是
+- 发布归档与镜像使用调优后的 release profile。五个目标是 Linux
+  `x86_64-unknown-linux-musl` 与 `aarch64-unknown-linux-musl`,macOS
+  `aarch64-apple-darwin` 与 `x86_64-apple-darwin`,以及 Windows
   `x86_64-pc-windows-msvc`。所有二进制都用 `--locked` 和
   `[profile.release]` 设置(thin LTO、单 codegen unit、`panic=abort`、strip
   symbols)构建。
@@ -110,6 +111,7 @@ Release 发布。发布仍然由标签驱动。
   列表。job 开始前,draft 与所有产物已经就绪。
 - 构建失败重跑:在 Actions 页面直接 re-run。`create-release` 会复用已有的
   draft,上传 action 会替换同名产物;已经公开的 release 不会被 re-run 修改。
-  如果 draft 已经不存在,再删除并重推标签(`git push origin :vX.Y.Z`)。
-  删除标签只允许用于修复失败的发布。
+  如果 draft 从未公开且已经消失,只可为修复这次失败发布删除并重推标签
+  (`git push origin :vX.Y.Z`)。一旦 release 已公开,绝不要删除或重写标签;
+  请发布新的 patch release。
 - 要验证某个 commit 而不发布,用上面的测试构建;不要把发布标签当构建测试。

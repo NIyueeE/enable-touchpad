@@ -34,10 +34,10 @@ cargo install cargo-machete cargo-audit cargo-outdated cargo-deny --locked
 
 The product UI is a Tauri 2 application with a Svelte 5 + TypeScript + Vite
 frontend. Building and checking it needs **Node.js 22.12+** and **pnpm 11**
-(pinned to 11.28.5 in `app/ui/package.json`). `just setup` verifies both are
-present and runs `pnpm --dir app/ui install --frozen-lockfile`. Install Node
-before pnpm if the machine has neither; `corepack enable pnpm` is one way to
-provide the pinned package manager.
+(pinned to 11.28.5 in `app/ui/package.json`). `just setup` verifies both meet
+the minimum versions and runs `pnpm --dir app/ui install --frozen-lockfile`.
+Install Node before pnpm if the machine has neither; `corepack enable pnpm` is
+one way to provide the pinned package manager.
 
 `cargo fmt` and `cargo clippy` come from the toolchain declared in
 `rust-toolchain.toml`. CI installs `cargo-machete`, `cargo-audit` and

@@ -98,8 +98,9 @@ are never published as a Release. Releases stay tag-driven.
 - The tag and the workspace version must agree. `githooks/pre-tag` checks it
   locally and `release.yml` checks it again on the tag; the version in
   `[workspace.package]` is the single source, and `app/Cargo.toml` inherits it.
-- Archives and the image use the tuned release profile. Linux is
-  `x86_64-unknown-linux-musl`, macOS is `aarch64-apple-darwin`, Windows is
+- Archives and the image use the tuned release profile. The five targets are
+  Linux `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`, macOS
+  `aarch64-apple-darwin` and `x86_64-apple-darwin`, and Windows
   `x86_64-pc-windows-msvc`. Every binary is built with `--locked` and the
   `[profile.release]` settings (thin LTO, one codegen unit, abort on panic,
   stripped symbols).
@@ -127,8 +128,9 @@ are never published as a Release. Releases stay tag-driven.
 - To retry a failed build, re-run the workflow from the Actions tab.
   `create-release` reuses the existing draft and the upload action replaces
   existing assets; a re-run does not modify a release that is already public.
-  If the draft is gone, delete and re-push the tag
-  (`git push origin :vX.Y.Z`). Deleting a tag is allowed only to fix a failed
-  release.
+  If the draft was never published and is gone, deleting and re-pushing the tag
+  (`git push origin :vX.Y.Z`) is allowed only to repair that failed release.
+  Once a release is published, never delete or rewrite its tag; publish a new
+  patch release instead.
 - Verify a commit without releasing with the test build above; do not use a
   release tag as a build test.

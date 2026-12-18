@@ -30,7 +30,7 @@ cargo install cargo-machete cargo-audit cargo-outdated cargo-deny --locked
 
 产品 UI 是一个 Tauri 2 应用,前端使用 Svelte 5 + TypeScript + Vite。构建和
 检查它需要 **Node.js 22.12+** 与 **pnpm 11**(`app/ui/package.json` 固定为
-11.28.5)。`just setup` 会验证两者存在,并运行
+11.28.5)。`just setup` 会验证两者的最低版本,并运行
 `pnpm --dir app/ui install --frozen-lockfile`。如果机器两者都没有,先安装
 Node;`corepack enable pnpm` 是提供固定包管理器的一种方式。
 
