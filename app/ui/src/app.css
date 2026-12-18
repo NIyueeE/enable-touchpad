@@ -623,12 +623,16 @@ input:focus-visible {
 }
 
 .button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     height: 36px;
     padding: 0 14px;
     border: 1px solid transparent;
     border-radius: 8px;
     font-size: 12px;
     font-weight: 650;
+    line-height: 1;
     letter-spacing: 0.01em;
     white-space: nowrap;
     transition:

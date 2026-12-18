@@ -83,6 +83,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   value/unit pair and baseline-aligned; the pause and touchpad-unavailable
   notices moved into the status pill and footer so the normal layouts fit
   without internal scrolling or a shifting margin.
+- **Footer button labels** — the Revert, Save changes and Quit labels now use
+  explicit flex centering instead of relying on WebView2's native button
+  baseline; they no longer sit against the top edge.
 
 ## [0.1.0] - 2026-09-05
 

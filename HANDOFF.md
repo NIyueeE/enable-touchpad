@@ -234,6 +234,9 @@ guard, repeat filter, release pipeline) is supporting implementation.
   pins together with their comments.
 - The settings window's close button hides it; only tray Quit (or the fatal
   Quit button) exits. `app.exit` must run after `Backend::shutdown`.
+- Do not rely on the WebView2 user-agent style to vertically centre a button
+  with a fixed height; set `display: inline-flex; align-items: center` (or
+  grid) explicitly, as `.button` now does.
 - Tauri custom commands are not in the capability file; if an app ACL manifest
   is added later, add permissions for them to the settings window.
 - The frontend preview fallback is enabled only when
