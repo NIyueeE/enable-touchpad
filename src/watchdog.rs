@@ -16,8 +16,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// How often the watchdog samples the touchpad state.
-const WATCHDOG_INTERVAL: Duration = Duration::from_millis(1200);
+/// How often the watchdog samples the touchpad state while idle.
+const WATCHDOG_INTERVAL: Duration = Duration::from_millis(250);
 /// A correction may take a moment to reflect in the system state.
 const SETTLE_MS: u64 = 400;
 /// After this many consecutive failed corrections, pause idle retries.
@@ -50,6 +50,8 @@ pub struct Watchdog<T: Touchpad> {
     managed: AtomicBool,
     layer_active: AtomicBool,
     last_attempt_ms: AtomicU64,
+    /// Desired state of the most recent correction: 0 none, 1 off, 2 on.
+    last_correction: AtomicU8,
     consecutive_failures: AtomicU8,
     backoff_until_ms: AtomicU64,
     unavailable: AtomicBool,
@@ -68,6 +70,7 @@ impl<T: Touchpad> Watchdog<T> {
             managed: AtomicBool::new(managed),
             layer_active: AtomicBool::new(false),
             last_attempt_ms: AtomicU64::new(0),
+            last_correction: AtomicU8::new(0),
             consecutive_failures: AtomicU8::new(0),
             backoff_until_ms: AtomicU64::new(0),
             unavailable: AtomicBool::new(false),
@@ -82,7 +85,14 @@ impl<T: Touchpad> Watchdog<T> {
         if !self.managed.load(Ordering::Relaxed) {
             return;
         }
-        self.layer_active.store(active, Ordering::Relaxed);
+        if self.layer_active.swap(active, Ordering::Relaxed) != active {
+            // A new desired state deserves a fresh attempt and a fresh
+            // failure window; retaining a 60s idle backoff across a layer
+            // change can leave the previous state in effect.
+            self.last_correction.store(0, Ordering::Relaxed);
+            self.consecutive_failures.store(0, Ordering::Relaxed);
+            self.backoff_until_ms.store(0, Ordering::Relaxed);
+        }
         self.sync_locked(false);
     }
 
@@ -108,11 +118,15 @@ impl<T: Touchpad> Watchdog<T> {
         if managed {
             self.managed.store(true, Ordering::Relaxed);
             self.layer_active.store(false, Ordering::Relaxed);
+            self.last_correction.store(0, Ordering::Relaxed);
             self.consecutive_failures.store(0, Ordering::Relaxed);
             self.backoff_until_ms.store(0, Ordering::Relaxed);
             self.sync_locked(false);
         } else {
             self.layer_active.store(false, Ordering::Relaxed);
+            self.last_correction.store(0, Ordering::Relaxed);
+            self.consecutive_failures.store(0, Ordering::Relaxed);
+            self.backoff_until_ms.store(0, Ordering::Relaxed);
             self.cleanup_off_locked();
             self.managed.store(false, Ordering::Relaxed);
         }
@@ -215,12 +229,20 @@ impl<T: Touchpad> Watchdog<T> {
         match self.touchpad.sync(desired) {
             Ok(SyncOutcome::InSync) => {
                 self.consecutive_failures.store(0, Ordering::Relaxed);
+                self.last_correction.store(0, Ordering::Relaxed);
+                self.backoff_until_ms.store(0, Ordering::Relaxed);
                 SyncAttempt::InSync
             }
             Ok(SyncOutcome::Corrected) => {
                 self.record_attempt(now);
+                let correction = u8::from(desired) + 1;
+                let previous = self.last_correction.swap(correction, Ordering::Relaxed);
+                if previous == correction {
+                    self.record_failure(now);
+                } else {
+                    self.consecutive_failures.store(0, Ordering::Relaxed);
+                }
                 log::info!("touchpad state corrected to on={desired}");
-                self.record_failure(now);
                 SyncAttempt::Corrected
             }
             Ok(SyncOutcome::Unsupported) => {
@@ -249,7 +271,7 @@ impl<T: Touchpad> Watchdog<T> {
             self.backoff_until_ms
                 .store(now + FAILURE_BACKOFF_MS, Ordering::Relaxed);
             log::warn!(
-                "touchpad corrections did not stick after {failures} attempts; \
+                "touchpad sync failed or did not stick after {failures} attempts; \
                  pausing idle retries for 60s"
             );
         }
@@ -286,8 +308,9 @@ fn now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{SyncOutcome, Touchpad, Watchdog};
+    use super::{FAILURE_BACKOFF_THRESHOLD, SyncAttempt, SyncOutcome, Touchpad, Watchdog};
     use crate::error::BackendError;
+    use std::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex};
 
     struct MockTouchpad {
@@ -329,6 +352,39 @@ mod tests {
             panic!("mock call log poisoned");
         };
         assert_eq!(*calls, [false, true, false]);
+    }
+
+    #[test]
+    fn alternating_layer_changes_do_not_trigger_failure_backoff() {
+        let (watchdog, _) = mock(SyncOutcome::Corrected);
+        for active in [true, false, true, false, true, false] {
+            watchdog.layer_active.store(active, Ordering::Relaxed);
+            watchdog.last_attempt_ms.store(0, Ordering::Relaxed);
+            assert_eq!(watchdog.sync_locked(false), SyncAttempt::Corrected);
+        }
+        assert_eq!(watchdog.backoff_until_ms.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn repeated_corrections_for_the_same_state_trigger_backoff() {
+        let (watchdog, _) = mock(SyncOutcome::Corrected);
+        watchdog.layer_active.store(true, Ordering::Relaxed);
+        for _ in 0..=usize::from(FAILURE_BACKOFF_THRESHOLD) {
+            watchdog.last_attempt_ms.store(0, Ordering::Relaxed);
+            assert_eq!(watchdog.sync_locked(false), SyncAttempt::Corrected);
+        }
+        assert!(watchdog.backoff_until_ms.load(Ordering::Relaxed) > 0);
+        watchdog.last_attempt_ms.store(0, Ordering::Relaxed);
+        assert_eq!(watchdog.sync_locked(true), SyncAttempt::Deferred);
+    }
+
+    #[test]
+    fn a_new_layer_state_clears_backoff() {
+        let (watchdog, _) = mock(SyncOutcome::Corrected);
+        watchdog.backoff_until_ms.store(u64::MAX, Ordering::Relaxed);
+        watchdog.last_attempt_ms.store(0, Ordering::Relaxed);
+        watchdog.set_layer_active(true);
+        assert_eq!(watchdog.backoff_until_ms.load(Ordering::Relaxed), 0);
     }
 
     #[test]

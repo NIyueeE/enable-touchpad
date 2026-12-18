@@ -66,12 +66,20 @@ guard, repeat filter, release pipeline) is supporting implementation.
   timeout handling). The reload client sends kanata's `WakeUp` event after the
   control acknowledgement so the idle processing loop performs the reload
   instead of sleeping on its input channel. Generated config writes are atomic.
-  The disabled config maps only `CapsLock` to itself. The repeat filter still
-  installs lazily from the layer monitor after kanata's hook.
+  Generated configs enable `windows-sync-keystates yes` in `defcfg` so missed
+  key releases are cleared. The disabled config maps only `CapsLock` to
+  itself. Repeat-filter keys/pause state update only after a reload succeeds,
+  so a failed reload leaves the filter matching the previous config. The
+  repeat filter still installs lazily from the layer monitor after kanata's
+  hook. Layer events are logged (`mouse layer active=…`).
 - **Watchdog**: restored `managed` state. Enabling enforces off; disabling
   does a bounded, settle-aware final off check before unmanaging. The
   sync lock prevents a stale layer event from racing unmanage. The watchdog
-  can be stopped and joined.
+  can be stopped and joined. Idle sampling is 250 ms. A layer change clears
+  correction/backoff state, and `Corrected` only advances the 60 s failure
+  backoff when the same desired state is corrected again without an `InSync`
+  reset; normal alternating hold/release corrections no longer trigger a
+  backoff that can leave the touchpad stuck on.
 - **Tray/app**: three items only — Enable (checkable), Settings…, Quit — with
   a separator before Quit. Left-clicking the tray icon opens settings.
   Second launch uses the Tauri single-instance plugin and focuses the window.
@@ -145,7 +153,7 @@ guard, repeat filter, release pipeline) is supporting implementation.
   `assets/**` is no longer docs-only because the app uses assets at build and
   runtime.
 - **Verification this session**: `just verify` passed (Linux, 2026-12-18;
-  16 frontend tests, 25 backend tests plus the CLI smoke test, strict clippy and
+  16 frontend tests, 29 backend tests plus the CLI smoke test, strict clippy and
   frontend check/build),
   `just check` passed end to end (fast and heavy hooks),
   `just deps` passed (cargo audit reports only allowed warnings; cargo deny
@@ -162,14 +170,14 @@ guard, repeat filter, release pipeline) is supporting implementation.
   selector previewing and saving in the preview backend) for active, paused,
   unavailable, layer-active and error states at 464×640; the normal states fit
   without scrolling, while the backend-error banner still causes content
-  scrolling. The dev container has no CJK fonts, so the preview draws Chinese
-  as missing-glyph boxes; glyph rendering needs the Windows test build. The
+  scrolling. The dev container has no CJK fonts, so the preview draws Chinese as
+  missing-glyph boxes; glyph rendering needs the Windows test build. The
   dark-theme tokens were rendered by overriding the CSS variables in that
-  preview; the normal path follows system `prefers-color-scheme`. A Windows
-  test build still needs the visual check, and real Windows runtime testing of
-  the reload wakeup, tray Enable, config creation, tray icon states,
-  system-language default, language override and theme default is still
-  pending.
+  preview; the normal path follows system
+  `prefers-color-scheme`. A Windows test build still needs the visual check,
+  and real Windows runtime testing of the reload wakeup, tray Enable, config
+  creation, tray icon states, system-language default, language override, theme
+  default and the watchdog/keystate-sync reliability fixes is still pending.
 - **Release state**: `v0.1.0` is the released baseline. This work is under
   `## [Unreleased]`; no new tag was cut (agents never tag without an explicit
   human request).
@@ -255,6 +263,10 @@ guard, repeat filter, release pipeline) is supporting implementation.
   English on first launch, the header override updates the UI and native tray
   after Save, a language-only save does not reload kanata, the system
   light/dark palette is followed, and Microsoft YaHei renders Chinese cleanly.
+  Retest rapid hold/release cycles over more than 60 s and confirm the touchpad
+  never stays on after release and the three mouse keys keep working; if any
+  intermittent failure remains, capture `%APPDATA%\enable-touchpad\enable-touchpad.log`
+  with approximate actions and times.
   The UI was checked via the Vite preview, not inside WebView2.
 - **No full engine stop**: `Backend::shutdown` turns the touchpad off and stops
   the watchdog, but kanata's hook threads live until process exit. The Tauri
@@ -357,6 +369,19 @@ change.
   KeyValue::WakeUp }` through `TcpServer::wakeup_channel`, or waiting for
   `ReloadResult` times out. This was the cause of failed settings saves and
   tray Enable toggles.
+- `windows-sync-keystates yes` in the generated `defcfg` lets kanata clear
+  missed key releases and release keys Windows reports as held. Keep it in
+  both enabled and disabled configs; without it a missed CapsLock or click-key
+  release can leave the mouse layer or a pressed state stuck.
+- Do not count every `SyncOutcome::Corrected` as a failure. Normal rapid
+  hold/release cycles correct the touchpad in both directions; only repeated
+  corrections for the same desired state without an `InSync` reset (or actual
+  `Err` results) should advance the 60 s idle backoff. Layer changes and
+  `InSync` clear backoff and last-correction state, and the watchdog idle tick
+  is 250 ms so a deferred release is rechecked promptly.
+- `Engine::apply_config` updates repeat-filter keys/pause state only after
+  kanata confirms `ReloadResult`. A failed reload therefore leaves the filter
+  matching the engine's last accepted configuration.
 - The tray PNGs are generated by `assets/make_icons.py` with Pillow. Rebuild
   `icon_32.png`, `icon_off_32.png` and `icon_layer_32.png` together when the
   source artwork changes, and keep the README/docs asset notes in sync.

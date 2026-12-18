@@ -57,11 +57,13 @@ impl Engine {
     pub fn apply_config(&self, config: &AppConfig) -> Result<(), BackendError> {
         config.validate()?;
         write_config_file(config)?;
+        send_reload(self.port, &self.wakeup)?;
+        // Update the filter only after kanata confirms the reload, so a failed
+        // reload leaves it matching the engine's previous configuration.
         set_repeat_filter_keys(config);
         if !config.feature_enabled {
             etp_ffi::repeat_filter::set_active(false);
         }
-        send_reload(self.port, &self.wakeup)?;
         log::info!(
             "embedded kanata reloaded (feature_enabled={})",
             config.feature_enabled
@@ -206,6 +208,7 @@ fn layer_monitor_loop(port: u16, layer_events: &SyncSender<LayerEvent>) {
                     log::warn!("repeat filter unavailable: {error}; held-key drags may stutter");
                 }
             }
+            log::info!("mouse layer active={active}");
             etp_ffi::repeat_filter::set_active(active);
             if layer_events.send(active).is_err() {
                 log::warn!("layer monitor sink closed; exiting");

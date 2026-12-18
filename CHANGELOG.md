@@ -100,6 +100,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Legacy binding casing** — legacy short key names in existing config files
   are normalised to canonical W3C codes (`q` becomes `KeyQ`) when loaded, so
   defaults, legacy bindings and newly captured keys all display the same way.
+- **Intermittent stuck layer and input failures** — the watchdog counted every
+  successful touchpad correction as a failure, so normal rapid hold/release
+  cycles could trigger a 60 s idle backoff and leave the touchpad on after the
+  layer ended. Layer changes now clear correction/backoff state, only repeated
+  corrections for the same desired state or actual sync errors count, and
+  idle sampling is 250 ms. Generated configs enable kanata's
+  `windows-sync-keystates yes` so missed key releases are cleared; layer events
+  are logged, and repeat-filter keys update only after a confirmed reload.
 - Updated locked dependencies flagged by cargo-deny: serde_json 1.0.157,
   serde 1.0.230, clipboard-win 5.5.0 and pin-project-lite 0.2.19 clear new
   advisories and yanked-version errors.
