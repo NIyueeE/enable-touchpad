@@ -79,6 +79,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Updated locked dependencies flagged by cargo-deny: serde_json 1.0.157,
   serde 1.0.230, clipboard-win 5.5.0 and pin-project-lite 0.2.19 clear new
   advisories and yanked-version errors.
+- **Settings window alignment** — the delay value is centered as a compact
+  value/unit pair and baseline-aligned; the pause and touchpad-unavailable
+  notices moved into the status pill and footer so the normal layouts fit
+  without internal scrolling or a shifting margin.
 
 ## [0.1.0] - 2026-09-05
 

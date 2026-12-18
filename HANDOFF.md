@@ -86,8 +86,8 @@ guard, repeat filter, release pipeline) is supporting implementation.
 - **Settings design**: hold-delay number field with ±10 ms stepper and a
   range gauge (50–1000 ms), three click bindings captured by pressing a key,
   Esc cancels, inline duplicate/unsupported-key errors, save applies live,
-  pause/unavailable notices, fatal error screen with Quit. The preview was
-  checked at 464×620; no master switch in the window by design.
+  pause/unavailable guidance in the footer, fatal error screen with Quit. The
+  preview was checked at 464×640; no master switch in the window by design.
 - **Canvas/energy**: the previous Dioxus shell, cursor badge and main-thread
   door are gone. Tauri's built-in tray/menu APIs replace them; no custom tray
   abstraction. The settings window's close-to-tray behavior is Rust-side.

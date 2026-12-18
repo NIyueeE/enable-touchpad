@@ -274,6 +274,16 @@
         return "Unavailable";
     }
 
+    function footerNoteFor(value: Status): string {
+        if (!value.featureEnabled) {
+            return "Paused in the tray. Enable it there to use the mouse layer.";
+        }
+        if (!value.touchpadAvailable) {
+            return "Touchpad control is unavailable. Check the log file for details.";
+        }
+        return "Closing this window keeps enable-touchpad in the tray.";
+    }
+
     function errorText(error: unknown): string {
         if (typeof error === "string") {
             return error;
@@ -343,16 +353,6 @@
             </span>
         </header>
 
-        {#if !status.featureEnabled}
-            <p class="notice">
-                Paused in the tray. Enable it there to use the mouse layer.
-            </p>
-        {:else if !status.touchpadAvailable}
-            <p class="notice notice-warning">
-                Touchpad control is unavailable. Check the log file for details.
-            </p>
-        {/if}
-
         {#if backendError !== null}
             <div class="banner banner-error" role="alert">
                 <div>
@@ -395,22 +395,26 @@
                     >
                         −
                     </button>
-                    <div class="delay-field">
-                        <input
-                            class="delay-input"
-                            type="text"
-                            inputmode="numeric"
-                            autocomplete="off"
-                            spellcheck="false"
-                            aria-label="Hold delay in milliseconds"
-                            aria-invalid={delay.error !== null}
-                            aria-describedby="delay-description"
-                            bind:value={draft.holdDelayMs}
-                            oninput={clearFeedback}
-                            disabled={saving}
-                        />
-                        <span class="delay-unit" aria-hidden="true">ms</span>
-                    </div>
+                    <label class="delay-field">
+                        <span class="delay-value">
+                            <input
+                                class="delay-input"
+                                type="text"
+                                inputmode="numeric"
+                                autocomplete="off"
+                                spellcheck="false"
+                                aria-label="Hold delay in milliseconds"
+                                aria-invalid={delay.error !== null}
+                                aria-describedby="delay-description"
+                                bind:value={draft.holdDelayMs}
+                                oninput={clearFeedback}
+                                disabled={saving}
+                            />
+                            <span class="delay-unit" aria-hidden="true">
+                                ms
+                            </span>
+                        </span>
+                    </label>
                     <button
                         class="step-button"
                         type="button"
@@ -523,8 +527,13 @@
                     {saving ? "Saving…" : "Save changes"}
                 </button>
             </div>
-            <p class="footer-note">
-                Closing this window keeps enable-touchpad in the tray.
+            <p
+                class="footer-note"
+                class:footer-note-warning={status.featureEnabled &&
+                    !status.touchpadAvailable}
+                role="status"
+            >
+                {footerNoteFor(status)}
             </p>
         </footer>
     </main>
