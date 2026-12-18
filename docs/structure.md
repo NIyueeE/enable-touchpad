@@ -6,7 +6,7 @@
 |------|---------|
 | `src/lib.rs` | backend library exports and runtime API (`Backend`, `BackendStatus`) |
 | `src/backend.rs` | composition root: instance lock, config, engine, watchdog, settings/enable transactions, shutdown |
-| `src/config.rs` | `AppConfig` (including `feature_enabled`), `Settings`, validation, canonical key names and `config.json` first-run creation/load/save |
+| `src/config.rs` | `AppConfig` (including `feature_enabled`), `Settings` (delay, keys, language), validation, canonical key names and `config.json` first-run creation/load/save |
 | `src/error.rs` | shared `BackendError` type |
 | `src/keys.rs` | bindable-key allowlist, W3C/legacy name resolution and Windows VK mapping |
 | `src/generator.rs` | kanata generator: tap/hold CapsLock, mouse layer, and the disabled pass-through config |
@@ -20,15 +20,15 @@
 | `src/touchpad/windows.rs` | Windows 11 precision-touchpad query and Ctrl+Win+F24 chord control |
 | `src/touchpad/unsupported.rs` | non-Windows touchpad placeholder |
 | `src/watchdog.rs` | managed desired-state policy, settle guard, failure backoff and final off cleanup |
-| `etp-ffi/` | Windows-only FFI leaf: touchpad state, chord injection, auto-repeat filter and hidden-console guard |
+| `etp-ffi/` | Windows-only FFI leaf: touchpad state, chord injection, auto-repeat filter, hidden-console guard and display-language lookup |
 | `app/Cargo.toml` | product package `enable-touchpad`; Tauri dependencies are Windows-only |
 | `app/src/main.rs` | product entry point: version flag, Windows Tauri launch, non-Windows stub |
-| `app/src/app.rs` | tray menu, settings window, single-instance callback, Tauri commands and backend state bridge |
+| `app/src/app.rs` | localized tray menu/tooltips, settings window, single-instance callback, Tauri commands and backend state bridge |
 | `app/tauri.conf.json` | window, CSP, capability and bundle configuration |
 | `app/capabilities/settings.json` | least-privilege Tauri capability for backend status events |
 | `app/build.rs` | runs `tauri-build` only for a Windows target |
 | `app/tests/cli.rs` | `--version` smoke test for the product binary |
-| `app/ui/` | Svelte 5 + TypeScript + Vite settings frontend, Vitest tests, ESLint/Prettier config |
+| `app/ui/` | Svelte 5 + TypeScript + Vite bilingual settings frontend, Vitest tests, ESLint/Prettier config |
 | `app/ui/pnpm-lock.yaml` | locked frontend dependency graph |
 | `assets/` | app icon and logo assets; includes the enabled/idle, paused and mouse-layer tray icon variants |
 | `tests/check-docs.sh` | self-test: a broken docs mirror must fail |

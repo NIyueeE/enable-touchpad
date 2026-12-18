@@ -1,3 +1,4 @@
+import type { Messages } from "./i18n";
 import type { Status } from "./types";
 
 export type StatusKind = "active" | "paused" | "unavailable";
@@ -12,25 +13,25 @@ export function statusKindFor(value: Status): StatusKind {
     return "active";
 }
 
-export function statusLabelFor(value: Status): string {
+export function statusLabelFor(value: Status, messages: Messages): string {
     if (!value.featureEnabled) {
-        return "Paused";
+        return messages.statusPaused;
     }
     if (!value.touchpadAvailable) {
-        return "Unavailable";
+        return messages.statusUnavailable;
     }
     if (value.layerActive) {
-        return "Layer active";
+        return messages.statusLayerActive;
     }
-    return "Active";
+    return messages.statusEnabled;
 }
 
-export function footerNoteFor(value: Status): string {
+export function footerNoteFor(value: Status, messages: Messages): string {
     if (!value.featureEnabled) {
-        return "Paused in the tray. Enable it there to use the mouse layer.";
+        return messages.footerPaused;
     }
     if (!value.touchpadAvailable) {
-        return "Touchpad control is unavailable. Check the log file for details.";
+        return messages.footerUnavailable;
     }
-    return "Closing this window keeps enable-touchpad in the tray.";
+    return messages.footerClosing;
 }

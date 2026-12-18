@@ -24,6 +24,19 @@ pub const DEFAULT_MIDDLE_CLICK_KEY: &str = "KeyW";
 /// Default key for the right mouse button.
 pub const DEFAULT_RIGHT_CLICK_KEY: &str = "KeyE";
 
+/// UI language preference. The default follows the Windows display language.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum LanguagePreference {
+    /// Use the operating system's display language.
+    #[default]
+    Auto,
+    /// Use Simplified Chinese.
+    Zh,
+    /// Use English.
+    En,
+}
+
 /// Contents of `%APPDATA%\enable-touchpad\config.json` on Windows.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -43,9 +56,11 @@ pub struct AppConfig {
     pub middle_click_key: String,
     /// Layer key that performs the right mouse click.
     pub right_click_key: String,
+    /// UI language preference for the tray and settings window.
+    pub language: LanguagePreference,
 }
 
-/// The four behaviour settings edited by the settings UI.
+/// The behaviour and UI preference settings edited by the settings window.
 ///
 /// Deliberately excludes [`AppConfig::feature_enabled`]: that switch belongs
 /// to the tray, and merging a settings save must never overwrite it.
@@ -59,6 +74,8 @@ pub struct Settings {
     pub middle_click_key: String,
     /// Layer key that performs the right mouse click.
     pub right_click_key: String,
+    /// UI language preference for the tray and settings window.
+    pub language: LanguagePreference,
 }
 
 impl Default for AppConfig {
@@ -69,6 +86,7 @@ impl Default for AppConfig {
             left_click_key: DEFAULT_LEFT_CLICK_KEY.to_string(),
             middle_click_key: DEFAULT_MIDDLE_CLICK_KEY.to_string(),
             right_click_key: DEFAULT_RIGHT_CLICK_KEY.to_string(),
+            language: LanguagePreference::Auto,
         }
     }
 }
@@ -80,6 +98,7 @@ impl Default for Settings {
             left_click_key: DEFAULT_LEFT_CLICK_KEY.to_string(),
             middle_click_key: DEFAULT_MIDDLE_CLICK_KEY.to_string(),
             right_click_key: DEFAULT_RIGHT_CLICK_KEY.to_string(),
+            language: LanguagePreference::Auto,
         }
     }
 }
@@ -93,6 +112,7 @@ impl AppConfig {
             left_click_key: self.left_click_key.clone(),
             middle_click_key: self.middle_click_key.clone(),
             right_click_key: self.right_click_key.clone(),
+            language: self.language,
         }
     }
 
@@ -103,6 +123,7 @@ impl AppConfig {
         self.left_click_key = settings.left_click_key;
         self.middle_click_key = settings.middle_click_key;
         self.right_click_key = settings.right_click_key;
+        self.language = settings.language;
         self
     }
 
@@ -291,8 +312,8 @@ fn save_to_path(config: &AppConfig, path: &Path) -> Result<(), BackendError> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AppConfig, DEFAULT_HOLD_DELAY_MS, MAX_HOLD_DELAY_MS, MIN_HOLD_DELAY_MS, Settings,
-        load_or_init_at,
+        AppConfig, DEFAULT_HOLD_DELAY_MS, LanguagePreference, MAX_HOLD_DELAY_MS, MIN_HOLD_DELAY_MS,
+        Settings, load_or_init_at,
     };
 
     #[test]
@@ -325,7 +346,35 @@ mod tests {
         assert_eq!(config.left_click_key, "KeyQ");
         assert_eq!(config.middle_click_key, "KeyW");
         assert_eq!(config.right_click_key, "KeyE");
+        assert_eq!(config.language, LanguagePreference::Auto);
         assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn language_preference_round_trips_and_defaults_to_auto() {
+        let Ok(auto) = AppConfig::from_json("{}") else {
+            panic!("failed to parse empty config");
+        };
+        assert_eq!(auto.language, LanguagePreference::Auto);
+
+        let config = AppConfig {
+            language: LanguagePreference::En,
+            ..AppConfig::default()
+        };
+        let Ok(json) = config.to_json_pretty() else {
+            panic!("failed to serialize config");
+        };
+        assert!(json.contains("\"language\": \"en\""), "{json}");
+        let Ok(parsed) = AppConfig::from_json(&json) else {
+            panic!("failed to parse serialized config");
+        };
+        assert_eq!(parsed.language, LanguagePreference::En);
+
+        let Ok(zh) = AppConfig::from_json(r#"{"language":"zh"}"#) else {
+            panic!("failed to parse explicit Chinese preference");
+        };
+        assert_eq!(zh.language, LanguagePreference::Zh);
+        assert!(AppConfig::from_json(r#"{"language":"fr"}"#).is_err());
     }
 
     #[test]
@@ -368,6 +417,7 @@ mod tests {
             left_click_key: "KeyA".to_string(),
             middle_click_key: "KeyS".to_string(),
             right_click_key: "KeyD".to_string(),
+            language: LanguagePreference::Zh,
         };
         let settings = config.settings();
         assert_eq!(config.clone().with_settings(settings), config);

@@ -140,11 +140,12 @@ impl Backend {
         Ok(self.status_for(&state.config))
     }
 
-    /// Validate, persist and hot-apply the four behaviour settings.
+    /// Validate, persist and hot-apply the settings edited in the window.
     ///
     /// The persisted enable switch is never modified here. While the feature
     /// is disabled the engine is already on its minimal pass-through config;
-    /// the new values take effect when the feature is enabled.
+    /// the new values take effect when the feature is enabled. A language-only
+    /// change saves without reloading the engine.
     ///
     /// # Errors
     ///
@@ -158,12 +159,16 @@ impl Backend {
         }
         let previous = state.config.clone();
         let next = previous.clone().with_settings(settings);
+        let engine_changed = previous.hold_delay_ms != next.hold_delay_ms
+            || previous.left_click_key != next.left_click_key
+            || previous.middle_click_key != next.middle_click_key
+            || previous.right_click_key != next.right_click_key;
 
-        if next.feature_enabled {
+        if next.feature_enabled && engine_changed {
             state.engine.apply_config(&next)?;
         }
         if let Err(error) = config::save(&next) {
-            if next.feature_enabled {
+            if next.feature_enabled && engine_changed {
                 Self::rollback_engine(&mut state, &previous);
             }
             return Err(error);

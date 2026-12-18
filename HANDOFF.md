@@ -45,19 +45,20 @@ guard, repeat filter, release pipeline) is supporting implementation.
 - **Backend API**: `src/backend.rs` exposes `Backend::start`, `status`,
   `settings`, `set_feature_enabled`, `apply_settings` and idempotent
   `shutdown` (also called from `Drop`). Settings writes are atomic and
-  hot-applied. A failed save rolls the engine back best-effort. The root no
-  longer has a binary. `BackendStatus` carries `feature_enabled`,
-  `touchpad_available` and `layer_active`.
+  input changes are hot-applied; a language-only save skips the engine reload.
+  A failed save rolls the engine back best-effort. The root no longer has a
+  binary. `BackendStatus` carries `feature_enabled`, `touchpad_available` and
+  `layer_active`.
 - **Configuration** is `feature_enabled` (persisted, default true) plus
-  `hold_delay_ms` (50–1000, default 200) and the three W3C/legacy key fields.
-  `feature_enabled` came back with the tray switch; the old `capslock_key`
-  field is still ignored. The old `config.json` compatibility behavior is
-  preserved. Legacy short key names are canonicalised to W3C codes when loaded,
-  so old configs, defaults and captured keys use the same spelling. The file
-  is created with defaults on first run and its path is logged when loaded;
-  `load_or_init_at` has a test for that first-run write. `Settings`
-  deliberately excludes `feature_enabled` so a settings save cannot overwrite
-  the tray's switch.
+  `hold_delay_ms` (50–1000, default 200), the three W3C/legacy key fields and
+  `language` (`auto` default, `zh` or `en`). `feature_enabled` came back with
+  the tray switch; the old `capslock_key` field is still ignored. The old
+  `config.json` compatibility behavior is preserved. Legacy short key names
+  are canonicalised to W3C codes when loaded, so old configs, defaults and
+  captured keys use the same spelling. The file is created with defaults on
+  first run and its path is logged when loaded; `load_or_init_at` has a test
+  for that first-run write. `Settings` deliberately excludes
+  `feature_enabled` so a settings save cannot overwrite the tray's switch.
 - **Engine**: Windows-only kanata embedding. It now chooses a fresh loopback
   control port per instance and waits for readiness; it no longer uses fixed
   port 5829. Reloads are sent as `{"Reload":{"wait":true,"timeout_ms":3000}}`
@@ -74,10 +75,14 @@ guard, repeat filter, release pipeline) is supporting implementation.
 - **Tray/app**: three items only — Enable (checkable), Settings…, Quit — with
   a separator before Quit. Left-clicking the tray icon opens settings.
   Second launch uses the Tauri single-instance plugin and focuses the window.
-  Launch shows the settings window; closing hides it. The app uses an
-  English-only UI. The tray icon has paused (slashed), enabled/idle and
-  mouse-layer-active (green) states; tooltips report backend unavailable /
-  paused / touchpad unavailable / mouse layer active / active. A 100 ms status
+  Launch shows the settings window; closing hides it. The UI is Simplified
+  Chinese or English; language defaults to the Windows display language
+  (`auto`) and can be overridden in the settings header. The tray menu labels
+  (Enable / 启用, Settings… / 设置…, Quit / 退出) and tooltip follow the saved
+  language; the light/dark theme follows Windows without an override. The tray
+  icon has paused (slashed), enabled/idle and mouse-layer-active (green)
+  states; tooltips report backend unavailable / paused / touchpad unavailable
+  / mouse layer active / active in the active language. A 100 ms status
   monitor updates the tray icon and tooltip and emits `backend-status` only
   when the signal changes. The `published` guard is held across snapshot, tray
   update and emit so a poll cannot overwrite a finished worker update and
@@ -85,9 +90,10 @@ guard, repeat filter, release pipeline) is supporting implementation.
   the error window.
 - **Tauri commands**: `editor_state`, `save_settings`, `quit_app`. Backend
   status (including `layer_active`) is pushed to the window as the
-  `backend-status` event. Capability `app/capabilities/settings.json` only
-  grants `core:event:default`; custom app commands are not under an app ACL
-  manifest.
+  `backend-status` event; `editor_state` also returns `system_language` and
+  `save_settings` refreshes native tray labels. Capability
+  `app/capabilities/settings.json` only grants `core:event:default`; custom app
+  commands are not under an app ACL manifest.
 - **Frontend**: `app/ui` uses Svelte 5 (runes), TypeScript 6.0.3, Vite 8,
   Vitest, ESLint 10 with `typescript-eslint` `strictTypeChecked` +
   `stylisticTypeChecked`, `eslint-plugin-svelte` recommended, `svelte-check`
@@ -95,7 +101,9 @@ guard, repeat filter, release pipeline) is supporting implementation.
   because typescript-eslint 8.76 declares `<6.1.0`; the latest npm TS 7 is
   not supported. No UI component library. `app/ui/src/lib/preview.ts` is a
   dev-only browser fallback for design work; production builds always invoke
-  Tauri.
+  Tauri. UI copy lives in `app/ui/src/lib/i18n.ts` (`en` and `zh` catalogs);
+  `App.svelte` resolves the draft language against `systemLanguage`, updates
+  `<html lang>`, and previews language changes before Save.
 - **Settings design**: a 76px centered hold-delay input with a baseline-aligned
   `ms` unit, ±10 ms stepper disabled at the 50/1000 ms bounds and a range gauge,
   three click bindings captured by pressing a key, Esc cancels, inline
@@ -104,6 +112,11 @@ guard, repeat filter, release pipeline) is supporting implementation.
   an error border with its message in the footer row. The window is
   464×640 with no master switch by design. Its status pill shows Paused,
   Unavailable, Active or Layer active and follows tray toggles and holds live.
+  A compact language select in the header (System / English / 中文, 76px) sits
+  beside the tagline; it is part of the Settings transaction, so Revert
+  restores the saved language and language-only saves avoid a kanata reload.
+  The theme follows the system light/dark preference via
+  `prefers-color-scheme`; there is no persisted theme override.
 - **Canvas/energy**: the previous Dioxus shell, cursor badge and main-thread
   door are gone. Tauri's built-in tray/menu APIs replace them; no custom tray
   abstraction. The settings window's close-to-tray behavior is Rust-side.
@@ -132,7 +145,7 @@ guard, repeat filter, release pipeline) is supporting implementation.
   `assets/**` is no longer docs-only because the app uses assets at build and
   runtime.
 - **Verification this session**: `just verify` passed (Linux, 2026-12-18;
-  12 frontend tests, 24 backend tests plus the CLI smoke test, strict clippy and
+  16 frontend tests, 25 backend tests plus the CLI smoke test, strict clippy and
   frontend check/build),
   `just check` passed end to end (fast and heavy hooks),
   `just deps` passed (cargo audit reports only allowed warnings; cargo deny
@@ -145,10 +158,18 @@ guard, repeat filter, release pipeline) is supporting implementation.
   unavailable, backend-error, fatal, duplicate-key, boundary and invalid-delay
   states; the layer/status pass rechecked active, paused and layer-active at
   the 464×640 window size and the layer pill fits without scrolling. The
+  language pass checked English and Chinese (`&lang=zh`, and the header
+  selector previewing and saving in the preview backend) for active, paused,
+  unavailable, layer-active and error states at 464×640; the normal states fit
+  without scrolling, while the backend-error banner still causes content
+  scrolling. The dev container has no CJK fonts, so the preview draws Chinese
+  as missing-glyph boxes; glyph rendering needs the Windows test build. The
   dark-theme tokens were rendered by overriding the CSS variables in that
-  preview. A Windows test build still needs the visual check, and real Windows
-  runtime testing of the reload wakeup, tray Enable, config creation and tray
-  icon states is still pending.
+  preview; the normal path follows system `prefers-color-scheme`. A Windows
+  test build still needs the visual check, and real Windows runtime testing of
+  the reload wakeup, tray Enable, config creation, tray icon states,
+  system-language default, language override and theme default is still
+  pending.
 - **Release state**: `v0.1.0` is the released baseline. This work is under
   `## [Unreleased]`; no new tag was cut (agents never tag without an explicit
   human request).
@@ -207,8 +228,15 @@ guard, repeat filter, release pipeline) is supporting implementation.
   sees them; the raw file keeps its old spelling until the next save.
 - **`assets/**` is not docs-only** because the icons now feed Tauri resources
   and the tray. Assets changes take the full chain.
-- **UI is English** to match the repository's primary language and the menu
-  names requested; Chinese docs remain mirrored.
+- **UI language**: Simplified Chinese and English, with `Settings.language`
+  (`auto` default, `zh`, `en`) saved through the same settings transaction as
+  the delay and keys. `auto` resolves at startup through
+  `etp-ffi::locale::user_ui_language_id` (`GetUserDefaultUILanguage`; primary
+  LANGID `0x04` -> zh, everything else -> en). Language-only saves skip the
+  engine reload. The settings header previews the draft language, while native
+  tray labels/tooltips use the persisted language and update on save. The
+  light/dark theme follows Windows via CSS `prefers-color-scheme` with no
+  stored override.
 - **No app ACL manifest**: Tauri custom commands are allowed to local
   windows by default; the only capability grants event listening. Revisit if
   custom-command permissions are added later.
@@ -223,8 +251,11 @@ guard, repeat filter, release pipeline) is supporting implementation.
   that `%APPDATA%\enable-touchpad\config.json` is created on a first run, that
   a legacy `e` binding displays as `E`, that the status pill follows Enable and
   layer state, and that the tray shows the paused, enabled/idle and green
-  layer-active icons. The UI was checked via the Vite preview, not inside
-  WebView2.
+  layer-active icons. Also confirm Windows display language selects Chinese or
+  English on first launch, the header override updates the UI and native tray
+  after Save, a language-only save does not reload kanata, the system
+  light/dark palette is followed, and Microsoft YaHei renders Chinese cleanly.
+  The UI was checked via the Vite preview, not inside WebView2.
 - **No full engine stop**: `Backend::shutdown` turns the touchpad off and stops
   the watchdog, but kanata's hook threads live until process exit. The Tauri
   Quit path exits immediately after shutdown. If library users need to stay
@@ -266,6 +297,12 @@ change.
   footer note. A full-width notice above the sections pushes the content down
   and makes the right margin jump when a scrollbar appears. The `Layer active`
   pill is about 113px wide and still fits beside the identity block.
+- The language select shares the header tagline row. It is 76px wide and the
+  header is 89px tall; with either language, the active, paused, unavailable
+  and layer-active layouts still fit the 464×640 window without scrolling.
+  Options are localized `System` plus autonyms `English` and `中文`. The
+  selector previews the draft language immediately; Save persists it and
+  updates the native tray labels/tooltips.
 - Validation errors render in the footer message row instead of below the
   gauge. That row already reserves the button height, so an error does not
   change the content height or start a scrollbar. The input gets an error
@@ -281,15 +318,21 @@ change.
   boxes until `db06e72`.
 - Use a Windows test build for the final visual check. The Vite preview covers
   layout and state transitions, but it missed the button alignment bug. The
-  preview supports `?preview=paused`, `?preview=unavailable`, `?preview=error`
-  `?preview=layer` and `?preview=fatal`.
+  preview supports `?preview=paused`, `?preview=unavailable`, `?preview=error`,
+  `?preview=layer`, `?preview=fatal`, plus `&lang=zh` or `&lang=en` for the
+  normal states.
+- The dev container has no CJK fonts, so the Vite preview renders Chinese as
+  missing-glyph boxes. Use it for layout/state checks, then verify Chinese
+  glyphs in the Windows test build (the CSS stack includes Microsoft YaHei UI,
+  PingFang SC and Noto Sans CJK SC after Segoe UI).
 - Exercise the active, paused, layer-active, unavailable, error, fatal,
-  key-capture, duplicate-key, invalid-delay and saving states. At the 50 and
-  1000 ms bounds the matching stepper is disabled. Escape cancels capture. The
-  delay field is reachable by keyboard and its whole label focuses the input.
-- Custom buttons and inputs set `appearance: none`, so later edits should not
-  depend on native control metrics. Inputs and error messages keep
-  `user-select: text` although the page disables selection.
+  key-capture, duplicate-key, invalid-delay, saving and language-switch states
+  in both languages. At the 50 and 1000 ms bounds the matching stepper is
+  disabled. Escape cancels capture. The delay field is reachable by keyboard
+  and its whole label focuses the input.
+- Custom buttons, inputs and the language select set `appearance: none`, so
+  later edits should not depend on native control metrics. Inputs and error
+  messages keep `user-select: text` although the page disables selection.
 - Light `--faint` is `#637072`. The earlier `#768182` gave the small meta,
   hint and footer text about 3.5 to 3.8:1 contrast. Keep small secondary text
   at 4.5:1 or higher.
@@ -320,6 +363,15 @@ change.
 - Legacy single-letter key aliases in an existing `config.json` are normalised
   in memory when loaded; the same file can still show the old spelling until a
   settings save rewrites it.
+- UI language lives in `Settings.language` and `config.json`'s `language`
+  field. When adding a settings field, update `SettingsDto`, the frontend
+  `SettingsPayload`/`SettingsDraft`, `preview.ts`, `draftFromSettings`,
+  `settingsFromDraft` and `isDraftDirty` together.
+- `AppState.system_language` is sampled from `GetUserDefaultUILanguage` at
+  startup; a Windows display-language change takes effect on the next launch.
+  The light/dark theme stays live via CSS `prefers-color-scheme`. Language
+  changes do not alter `backend-status`, so `save_settings` calls
+  `update_tray` directly to relabel the native menu and tooltip.
 - `pnpm/action-setup` is pinned to a dereferenced commit SHA; update action
   pins together with their comments.
 - The settings window's close button hides it; only tray Quit (or the fatal

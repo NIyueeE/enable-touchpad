@@ -1,3 +1,4 @@
+import { detectBrowserLanguage } from "./i18n";
 import type { BackendSignal, EditorState, SettingsPayload } from "./types";
 
 const SUPPORTED_KEYS = [
@@ -47,6 +48,11 @@ const SUPPORTED_KEYS = [
 
 const params = new URLSearchParams(window.location.search);
 const previewMode = params.get("preview");
+const requestedLanguage = params.get("lang");
+const systemLanguage =
+    requestedLanguage === "zh" || requestedLanguage === "en"
+        ? requestedLanguage
+        : detectBrowserLanguage();
 
 let state: EditorState = {
     settings: {
@@ -54,6 +60,7 @@ let state: EditorState = {
         leftClickKey: "KeyQ",
         middleClickKey: "KeyW",
         rightClickKey: "KeyE",
+        language: "auto",
     },
     limits: {
         minHoldDelayMs: 50,
@@ -67,6 +74,7 @@ let state: EditorState = {
     },
     error: null,
     logPath: "%APPDATA%\\enable-touchpad\\enable-touchpad.log",
+    systemLanguage,
 };
 
 if (previewMode === "paused") {

@@ -6,7 +6,7 @@
 |------|------|
 | `src/lib.rs` | 后端库导出与运行时 API(`Backend`、`BackendStatus`) |
 | `src/backend.rs` | 组合根:实例锁、配置、引擎、看门狗、设置/启用事务与关闭 |
-| `src/config.rs` | `AppConfig`(含 `feature_enabled`)、`Settings`、校验、规范键名与 `config.json` 首次创建/读写 |
+| `src/config.rs` | `AppConfig`(含 `feature_enabled`)、`Settings`(时延、键位、语言)、校验、规范键名与 `config.json` 首次创建/读写 |
 | `src/error.rs` | 共享的 `BackendError` 类型 |
 | `src/keys.rs` | 可绑定键白名单、W3C/旧短名解析与 Windows VK 映射 |
 | `src/generator.rs` | kanata 生成器:点按/按住 CapsLock、鼠标层,以及禁用时的直通配置 |
@@ -20,15 +20,15 @@
 | `src/touchpad/windows.rs` | Windows 11 精确式触摸板状态查询与 Ctrl+Win+F24 组合键控制 |
 | `src/touchpad/unsupported.rs` | 非 Windows 触摸板占位 |
 | `src/watchdog.rs` | 受管理的目标状态策略、settle 守卫、失败退避与最终关闭清理 |
-| `etp-ffi/` | 仅 Windows 的 FFI 叶子:触摸板状态、组合键注入、自动重复过滤与隐藏控制台保护 |
+| `etp-ffi/` | 仅 Windows 的 FFI 叶子:触摸板状态、组合键注入、自动重复过滤、隐藏控制台保护与显示语言查询 |
 | `app/Cargo.toml` | 产品包 `enable-touchpad`;Tauri 依赖只在 Windows 存在 |
 | `app/src/main.rs` | 产品入口:版本参数、Windows Tauri 启动、非 Windows 占位 |
-| `app/src/app.rs` | 托盘菜单、设置窗口、单实例回调、Tauri 命令与后端状态桥接 |
+| `app/src/app.rs` | 本地化托盘菜单/工具提示、设置窗口、单实例回调、Tauri 命令与后端状态桥接 |
 | `app/tauri.conf.json` | 窗口、CSP、capability 与 bundle 配置 |
 | `app/capabilities/settings.json` | 设置窗口订阅后端状态事件的最小权限 capability |
 | `app/build.rs` | 仅 Windows 目标运行 `tauri-build` |
 | `app/tests/cli.rs` | 产品二进制的 `--version` smoke test |
-| `app/ui/` | Svelte 5 + TypeScript + Vite 设置前端、Vitest 测试、ESLint/Prettier 配置 |
+| `app/ui/` | Svelte 5 + TypeScript + Vite 中英文设置前端、Vitest 测试、ESLint/Prettier 配置 |
 | `app/ui/pnpm-lock.yaml` | 锁定的前端依赖图 |
 | `assets/` | 应用图标与 logo 资产;包含启用空闲、暂停与鼠标层托盘图标的变体 |
 | `tests/check-docs.sh` | 自检:文档镜像破坏时必须失败 |

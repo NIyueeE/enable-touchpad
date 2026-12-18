@@ -8,7 +8,12 @@
         saveSettings as saveSettingsRequest,
         subscribeBackendStatus,
     } from "./lib/api";
-    import { BINDINGS, bindingLabel } from "./lib/bindings";
+    import { BINDING_SLOTS } from "./lib/bindings";
+    import {
+        detectBrowserLanguage,
+        messagesFor,
+        resolveLanguage,
+    } from "./lib/i18n";
     import { keyLabel } from "./lib/keys";
     import {
         draftFromSettings,
@@ -27,10 +32,10 @@
         SettingsDraft,
         SettingsPayload,
         Status,
+        UiLanguage,
     } from "./lib/types";
 
     const STEP_MS = 10;
-    const STEP_MS_TEXT = String(STEP_MS);
 
     let loading = $state(true);
     let fatal = $state<string | null>(null);
@@ -47,10 +52,13 @@
     let captureError = $state<string | null>(null);
     let message = $state<FormMessage | null>(null);
     let saving = $state(false);
+    let systemLanguage = $state<UiLanguage>(detectBrowserLanguage());
 
     const limits = $derived(
         editor?.limits ?? { minHoldDelayMs: 50, maxHoldDelayMs: 1000 },
     );
+    const language = $derived(resolveLanguage(draft.language, systemLanguage));
+    const t = $derived(messagesFor(language));
     const delay = $derived(
         parseDelay(
             draft.holdDelayMs,
@@ -58,9 +66,21 @@
             limits.maxHoldDelayMs,
         ),
     );
+    const delayErrorText = $derived.by((): string | null => {
+        if (delay.error === null) {
+            return null;
+        }
+        if (delay.error === "empty") {
+            return t.delayErrorEmpty;
+        }
+        if (delay.error === "notWhole") {
+            return t.delayErrorWhole;
+        }
+        return t.delayErrorRange(limits.minHoldDelayMs, limits.maxHoldDelayMs);
+    });
     const feedback = $derived.by((): FormMessage | null => {
-        if (delay.error !== null) {
-            return { kind: "error", text: delay.error };
+        if (delayErrorText !== null) {
+            return { kind: "error", text: delayErrorText };
         }
         return message;
     });
@@ -79,7 +99,11 @@
     );
     const delayPercent = $derived(percentOfRange(delay.value, limits));
     const statusKind = $derived(statusKindFor(status));
-    const statusText = $derived(statusLabelFor(status));
+    const statusText = $derived(statusLabelFor(status, t));
+
+    $effect(() => {
+        document.documentElement.lang = t.htmlLang;
+    });
 
     onMount(() => {
         let disposed = false;
@@ -124,11 +148,13 @@
             leftClickKey: "KeyQ",
             middleClickKey: "KeyW",
             rightClickKey: "KeyE",
+            language: "auto",
         };
     }
 
     function applyEditorState(state: EditorState): void {
         editor = state;
+        systemLanguage = state.systemLanguage;
         saved = state.settings;
         draft = draftFromSettings(state.settings);
         status = state.status;
@@ -174,13 +200,16 @@
         if (!supported.has(event.code)) {
             captureError =
                 event.code === "CapsLock"
-                    ? "CapsLock is the hold key. Pick another key."
-                    : "That key is not available for a mouse button.";
+                    ? t.captureCapsLock
+                    : t.captureUnsupported;
             return;
         }
         const usedBy = findDuplicateSlot(draft, slot, event.code);
         if (usedBy !== null) {
-            captureError = `${bindingLabel(usedBy)} already uses ${keyLabel(event.code)}.`;
+            captureError = t.duplicateBinding(
+                t.bindingLabels[usedBy],
+                keyLabel(event.code),
+            );
             return;
         }
         draft[slot] = event.code;
@@ -202,6 +231,17 @@
     function clearFeedback(): void {
         message = null;
         captureError = null;
+    }
+
+    function handleLanguageChange(event: Event): void {
+        if (event.currentTarget instanceof HTMLSelectElement) {
+            const value = event.currentTarget.value;
+            if (value === "auto" || value === "en" || value === "zh") {
+                draft.language = value;
+            }
+        }
+        capturing = null;
+        clearFeedback();
     }
 
     function revert(): void {
@@ -231,7 +271,7 @@
             draft = draftFromSettings(updated.settings);
             status = updated.status;
             backendError = updated.error;
-            message = { kind: "success", text: "Saved and applied." };
+            message = { kind: "success", text: t.saved };
         } catch (error) {
             message = { kind: "error", text: errorText(error) };
         } finally {
@@ -276,7 +316,7 @@
         if (error instanceof Error) {
             return error.message;
         }
-        return "Unexpected error.";
+        return t.unexpectedError;
     }
 </script>
 
@@ -286,7 +326,7 @@
     <div class="centered">
         <div class="loading" role="status">
             <img src={appIcon} alt="" width="46" height="46" />
-            <span>Opening settings…</span>
+            <span>{t.opening}</span>
         </div>
     </div>
 {:else if fatal !== null}
@@ -296,11 +336,8 @@
                 <img src={appIcon} alt="" width="34" height="34" />
             </div>
             <p class="eyebrow">enable-touchpad</p>
-            <h1>The backend didn’t start.</h1>
-            <p class="fatal-lead">
-                The tray menu is still available, but settings can’t be read
-                until the backend starts.
-            </p>
+            <h1>{t.fatalTitle}</h1>
+            <p class="fatal-lead">{t.fatalLead}</p>
             <pre class="fatal-detail">{fatal}</pre>
             <div class="fatal-actions">
                 <button
@@ -310,10 +347,10 @@
                         void quit();
                     }}
                 >
-                    Quit
+                    {t.quit}
                 </button>
             </div>
-            <p class="footer-note">You can also quit from the tray menu.</p>
+            <p class="footer-note">{t.fatalFooter}</p>
         </div>
     </div>
 {:else if saved !== null}
@@ -323,9 +360,33 @@
                 <div class="icon-tile">
                     <img src={appIcon} alt="" width="32" height="32" />
                 </div>
-                <div>
+                <div class="identity-copy">
                     <h1>enable-touchpad</h1>
-                    <p>Touchpad, on hold.</p>
+                    <div class="identity-meta">
+                        <p>{t.tagline}</p>
+                        <span class="language-picker">
+                            <select
+                                class="language-select"
+                                value={draft.language}
+                                onchange={handleLanguageChange}
+                                disabled={saving}
+                                aria-label={t.languageLabel}
+                                title={t.languageLabel}
+                            >
+                                <option value="auto">
+                                    {t.languageAuto}
+                                </option>
+                                <option value="en">
+                                    {t.languageEnglish}
+                                </option>
+                                <option value="zh">
+                                    {t.languageChinese}
+                                </option>
+                            </select>
+                            <span class="language-chevron" aria-hidden="true"
+                            ></span>
+                        </span>
+                    </div>
                 </div>
             </div>
             <span
@@ -341,13 +402,13 @@
         {#if backendError !== null}
             <div class="banner banner-error" role="alert">
                 <div>
-                    <strong>Backend error</strong>
+                    <strong>{t.backendError}</strong>
                     <p>{backendError}</p>
                 </div>
                 <button
                     class="icon-button"
                     type="button"
-                    aria-label="Dismiss backend error"
+                    aria-label={t.dismissBackendError}
                     onclick={dismissBackendError}
                 >
                     ×
@@ -358,21 +419,20 @@
         <div class="content">
             <section class="section" aria-labelledby="hold-heading">
                 <div class="section-heading">
-                    <h2 id="hold-heading">Hold delay</h2>
+                    <h2 id="hold-heading">{t.holdDelay}</h2>
                     <span class="section-meta">
                         {limits.minHoldDelayMs}–{limits.maxHoldDelayMs} ms
                     </span>
                 </div>
                 <p class="section-description" id="delay-description">
-                    How long CapsLock has to be down before the mouse layer
-                    opens. A quicker tap still toggles Caps Lock.
+                    {t.delayDescription}
                 </p>
 
                 <div class="delay-row">
                     <button
                         class="step-button"
                         type="button"
-                        aria-label={`Decrease hold delay by ${STEP_MS_TEXT} milliseconds`}
+                        aria-label={t.decreaseDelayAria(STEP_MS)}
                         disabled={saving || !canDecrease}
                         onclick={() => {
                             adjustDelay(-STEP_MS);
@@ -391,7 +451,7 @@
                                 inputmode="numeric"
                                 autocomplete="off"
                                 spellcheck="false"
-                                aria-label="Hold delay in milliseconds"
+                                aria-label={t.delayInputLabel}
                                 aria-invalid={delay.error !== null}
                                 aria-describedby={delay.error === null
                                     ? "delay-description"
@@ -408,7 +468,7 @@
                     <button
                         class="step-button"
                         type="button"
-                        aria-label={`Increase hold delay by ${STEP_MS_TEXT} milliseconds`}
+                        aria-label={t.increaseDelayAria(STEP_MS)}
                         disabled={saving || !canIncrease}
                         onclick={() => {
                             adjustDelay(STEP_MS);
@@ -432,35 +492,41 @@
 
             <section class="section" aria-labelledby="mouse-heading">
                 <div class="section-heading">
-                    <h2 id="mouse-heading">Mouse layer</h2>
-                    <span class="section-meta">3 bindings</span>
+                    <h2 id="mouse-heading">{t.mouseLayer}</h2>
+                    <span class="section-meta">
+                        {t.bindingsCount(BINDING_SLOTS.length)}
+                    </span>
                 </div>
                 <p class="section-description">
-                    While you hold <kbd class="inline-key">CapsLock</kbd>, these
-                    keys act as mouse buttons.
+                    {t.mouseDescriptionBefore}<kbd class="inline-key">
+                        CapsLock
+                    </kbd>{t.mouseDescriptionAfter}
                 </p>
 
                 <div class="bindings">
-                    {#each BINDINGS as binding (binding.slot)}
+                    {#each BINDING_SLOTS as slot (slot)}
                         <div class="binding-row">
-                            <span class="binding-action">{binding.label}</span>
+                            <span class="binding-action">
+                                {t.bindingLabels[slot]}
+                            </span>
                             <button
                                 class="keycap"
                                 type="button"
                                 disabled={!canEdit}
-                                class:capturing={capturing === binding.slot}
-                                aria-label={`${binding.label} binding: ${
-                                    capturing === binding.slot
-                                        ? "press a key"
-                                        : keyLabel(draft[binding.slot])
-                                }`}
+                                class:capturing={capturing === slot}
+                                aria-label={t.bindingAria(
+                                    t.bindingLabels[slot],
+                                    capturing === slot
+                                        ? t.pressKeyAria
+                                        : keyLabel(draft[slot]),
+                                )}
                                 onclick={() => {
-                                    beginCapture(binding.slot);
+                                    beginCapture(slot);
                                 }}
                             >
-                                {capturing === binding.slot
-                                    ? "Press a key…"
-                                    : keyLabel(draft[binding.slot])}
+                                {capturing === slot
+                                    ? t.pressKey
+                                    : keyLabel(draft[slot])}
                             </button>
                         </div>
                     {/each}
@@ -470,12 +536,9 @@
                     <p class="field-error" role="alert">{captureError}</p>
                 {:else}
                     <p class="hint">
-                        Click a binding, then press a new key. <kbd
-                            class="inline-key"
-                        >
+                        {t.mouseHintBefore}<kbd class="inline-key">
                             Esc
-                        </kbd>
-                        cancels.
+                        </kbd>{t.mouseHintAfter}
                     </p>
                 {/if}
             </section>
@@ -499,7 +562,7 @@
                     disabled={saving || !dirty}
                     onclick={revert}
                 >
-                    Revert
+                    {t.revert}
                 </button>
                 <button
                     class="button button-primary"
@@ -509,7 +572,7 @@
                         void submit();
                     }}
                 >
-                    {saving ? "Saving…" : "Save changes"}
+                    {saving ? t.saving : t.saveChanges}
                 </button>
             </div>
             <p
@@ -518,7 +581,7 @@
                     !status.touchpadAvailable}
                 role="status"
             >
-                {footerNoteFor(status)}
+                {footerNoteFor(status, t)}
             </p>
         </footer>
     </main>

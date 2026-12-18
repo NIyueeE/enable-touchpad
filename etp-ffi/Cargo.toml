@@ -11,4 +11,4 @@ unsafe_code = "deny"
 
 [target."cfg(windows)".dependencies]
 log = "0.4.34"
-windows-sys = { version = "0.60.2", features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.60.2", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_Console", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }

@@ -1,10 +1,13 @@
 export type BindingSlot = "leftClickKey" | "middleClickKey" | "rightClickKey";
+export type LanguagePreference = "auto" | "zh" | "en";
+export type UiLanguage = "zh" | "en";
 
 export interface SettingsPayload {
     holdDelayMs: number;
     leftClickKey: string;
     middleClickKey: string;
     rightClickKey: string;
+    language: LanguagePreference;
 }
 
 export interface SettingsDraft {
@@ -12,6 +15,7 @@ export interface SettingsDraft {
     leftClickKey: string;
     middleClickKey: string;
     rightClickKey: string;
+    language: LanguagePreference;
 }
 
 export interface Limits {
@@ -39,11 +43,7 @@ export interface EditorState {
     status: Status;
     error: string | null;
     logPath: string | null;
-}
-
-export interface BindingDescriptor {
-    slot: BindingSlot;
-    label: string;
+    systemLanguage: UiLanguage;
 }
 
 export interface FormMessage {

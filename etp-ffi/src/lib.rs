@@ -78,6 +78,9 @@ pub mod chord;
 /// Hidden-console guard for kanata's Windows hook startup.
 pub mod console;
 
+/// Windows display-language lookup for the tray and settings UI.
+pub mod locale;
+
 /// Auto-repeat filter for the mouse-layer keys (second LL hook, junior to
 /// kanata's).
 pub mod repeat_filter;

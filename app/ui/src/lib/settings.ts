@@ -1,9 +1,11 @@
 import { BINDING_SLOTS } from "./bindings";
 import type { BindingSlot, SettingsDraft, SettingsPayload } from "./types";
 
+export type DelayError = "empty" | "notWhole" | "outOfRange";
+
 export interface DelayResult {
     value: number | null;
-    error: string | null;
+    error: DelayError | null;
 }
 
 export function parseDelay(
@@ -13,17 +15,14 @@ export function parseDelay(
 ): DelayResult {
     const trimmed = text.trim();
     if (trimmed.length === 0) {
-        return { value: null, error: "Enter a delay in milliseconds." };
+        return { value: null, error: "empty" };
     }
     if (!/^[0-9]+$/.test(trimmed)) {
-        return { value: null, error: "Use a whole number of milliseconds." };
+        return { value: null, error: "notWhole" };
     }
     const value = Number.parseInt(trimmed, 10);
     if (!Number.isSafeInteger(value) || value < min || value > max) {
-        return {
-            value: null,
-            error: `Use a value from ${min.toString()} to ${max.toString()} ms.`,
-        };
+        return { value: null, error: "outOfRange" };
     }
     return { value, error: null };
 }
@@ -34,6 +33,7 @@ export function draftFromSettings(settings: SettingsPayload): SettingsDraft {
         leftClickKey: settings.leftClickKey,
         middleClickKey: settings.middleClickKey,
         rightClickKey: settings.rightClickKey,
+        language: settings.language,
     };
 }
 
@@ -46,6 +46,7 @@ export function settingsFromDraft(
         leftClickKey: draft.leftClickKey,
         middleClickKey: draft.middleClickKey,
         rightClickKey: draft.rightClickKey,
+        language: draft.language,
     };
 }
 
@@ -64,7 +65,8 @@ export function isDraftDirty(
         holdDelayMs !== saved.holdDelayMs ||
         draft.leftClickKey !== saved.leftClickKey ||
         draft.middleClickKey !== saved.middleClickKey ||
-        draft.rightClickKey !== saved.rightClickKey
+        draft.rightClickKey !== saved.rightClickKey ||
+        draft.language !== saved.language
     );
 }
 

@@ -972,6 +972,7 @@ name = "enable-touchpad"
 version = "0.1.0"
 dependencies = [
  "enable-touchpad-backend",
+ "etp-ffi",
  "log",
  "serde",
  "tauri",

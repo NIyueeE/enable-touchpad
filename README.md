@@ -30,14 +30,16 @@ still toggles Caps Lock.
   precision-touchpad state and only sends the documented Ctrl+Win+F24 toggle
   when a correction is needed.
 - **Persistent tray master switch** — the tray menu has exactly three items:
-  **Enable**, **Settings…**, and **Quit**. Disabling persists across restarts;
-  `CapsLock` returns to Windows behaviour and the touchpad is left to the
-  system. The tray icon has distinct paused, enabled/idle and
-  mouse-layer-active states, and its tooltip reports the same state.
+  **Enable**, **Settings…**, and **Quit** (in the active UI language).
+  Disabling persists across restarts; `CapsLock` returns to Windows behaviour
+  and the touchpad is left to the system. The tray icon has distinct paused,
+  enabled/idle and mouse-layer-active states, and its tooltip reports the same
+  state.
 - **Settings that apply live** — the settings window edits the hold delay and
-  the three key bindings. Saving writes `config.json` atomically and reloads
-  the input engine without restarting. The status pill follows the tray Enable
-  switch and mouse-layer activity live. Closing the window hides it to the tray.
+  the three key bindings, plus the interface language. Saving writes
+  `config.json` atomically and hot-applies input changes without restarting.
+  The status pill follows the tray Enable switch and mouse-layer activity
+  live. Closing the window hides it to the tray.
 - **Safe shutdown** — quitting turns the touchpad off and stops the watchdog,
   even if the layer is held. A second launch focuses the existing window.
 
@@ -46,11 +48,13 @@ still toggles Caps Lock.
 The settings window uses Tauri 2, Svelte 5, TypeScript, Vite, and no UI component
 library. Svelte fits the size of this UI: stateful but small, with a compact
 compiled bundle and first-class TypeScript checking through `svelte-check`.
-The window follows the system light/dark theme, captures keys by pressing them,
-and reports validation, paused, unavailable, and fatal backend states. Its
-status pill distinguishes enabled idle from a held mouse layer.
+The window follows the system light/dark theme. It uses Simplified Chinese or
+English: the default `auto` follows the Windows display language, and the
+language selector in the header can override it. The window captures keys by
+pressing them and reports validation, paused, unavailable, and fatal backend
+states. Its status pill distinguishes enabled idle from a held mouse layer.
 
-The UI is intentionally English and technical: a hold delay in milliseconds, a
+The UI is intentionally concise and technical: a hold delay in milliseconds, a
 gauge showing where it sits in the 50–1000 ms range, and three keycaps. It
 contains no master switch; the tray owns that state.
 
@@ -65,13 +69,18 @@ defaults on first run:
   "hold_delay_ms": 200,
   "left_click_key": "KeyQ",
   "middle_click_key": "KeyW",
-  "right_click_key": "KeyE"
+  "right_click_key": "KeyE",
+  "language": "auto"
 }
 ```
 
 - `feature_enabled` is the persisted tray switch. Missing values default to
   `true`; disabling hands the touchpad back to Windows.
 - `hold_delay_ms` is the tap/hold threshold in milliseconds (50–1000).
+- `language` is `"auto"` (default, follows the Windows display language),
+  `"zh"`, or `"en"`. Chinese display languages use Simplified Chinese; every
+  other language falls back to English. The light/dark theme follows the
+  Windows app theme without a stored override.
 - The key fields accept W3C `KeyboardEvent.code` names (e.g. `KeyQ`, `Digit7`,
   `F24`) or the legacy short names. They must be valid, distinct keys;
   `CapsLock` is reserved. Loaded legacy aliases are normalised to their

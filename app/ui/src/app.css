@@ -1,8 +1,9 @@
 :root {
     color-scheme: light dark;
     --sans:
-        "Segoe UI Variable", "Segoe UI", system-ui, -apple-system,
-        BlinkMacSystemFont, sans-serif;
+        "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI",
+        "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", system-ui,
+        -apple-system, BlinkMacSystemFont, sans-serif;
     --mono: ui-monospace, "Cascadia Mono", "Cascadia Code", Consolas, monospace;
     --bg: #f2f0ea;
     --surface: #fbfaf6;
@@ -85,13 +86,23 @@ body {
 }
 
 button,
-input {
+input,
+select {
     appearance: none;
     font: inherit;
 }
 
 input {
     user-select: text;
+}
+
+select {
+    color: inherit;
+    cursor: pointer;
+}
+
+select:disabled {
+    cursor: default;
 }
 
 button {
@@ -110,7 +121,8 @@ pre {
 }
 
 button:focus-visible,
-input:focus-visible {
+input:focus-visible,
+select:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
 }
@@ -176,11 +188,66 @@ input:focus-visible {
     letter-spacing: -0.012em;
 }
 
-.identity p {
-    margin: 3px 0 0;
+.identity-copy {
+    min-width: 0;
+}
+
+.identity-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    margin-top: 3px;
+}
+
+.identity-meta p {
+    margin: 0;
     color: var(--muted);
     font-size: 11.5px;
     letter-spacing: 0.005em;
+    white-space: nowrap;
+}
+
+.language-picker {
+    position: relative;
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+}
+
+.language-select {
+    width: 76px;
+    height: 22px;
+    padding: 0 19px 0 7px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1;
+}
+
+.language-select:hover:not(:disabled) {
+    border-color: var(--line-strong);
+    background: var(--surface);
+    color: var(--ink);
+}
+
+.language-select:disabled {
+    opacity: 0.5;
+}
+
+.language-chevron {
+    position: absolute;
+    right: 8px;
+    width: 5px;
+    height: 5px;
+    border-right: 1.5px solid currentColor;
+    border-bottom: 1.5px solid currentColor;
+    color: var(--faint);
+    pointer-events: none;
+    transform: translateY(-2px) rotate(45deg);
 }
 
 .status {

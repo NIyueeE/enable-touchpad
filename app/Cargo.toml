@@ -12,6 +12,7 @@ workspace = true
 
 [target."cfg(windows)".dependencies]
 enable-touchpad-backend = { version = "0.1.0", path = ".." }
+etp-ffi = { version = "0.1.0", path = "../etp-ffi" }
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 tauri = { version = "2", default-features = false, features = ["wry", "tray-icon", "image-png", "common-controls-v6"] }

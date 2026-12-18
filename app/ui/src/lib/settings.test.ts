@@ -6,13 +6,16 @@ import {
     hasDuplicateBinding,
     isDraftDirty,
     parseDelay,
+    settingsFromDraft,
 } from "./settings";
+import type { SettingsPayload } from "./types";
 
-const saved = {
+const saved: SettingsPayload = {
     holdDelayMs: 200,
     leftClickKey: "KeyQ",
     middleClickKey: "KeyW",
     rightClickKey: "KeyE",
+    language: "auto",
 };
 
 describe("parseDelay", () => {
@@ -35,16 +38,10 @@ describe("parseDelay", () => {
         expect(parseDelay("1001", 50, 1000).value).toBeNull();
     });
 
-    it("gives concise validation messages", () => {
-        expect(parseDelay("", 50, 1000).error).toBe(
-            "Enter a delay in milliseconds.",
-        );
-        expect(parseDelay("200.5", 50, 1000).error).toBe(
-            "Use a whole number of milliseconds.",
-        );
-        expect(parseDelay("1001", 50, 1000).error).toBe(
-            "Use a value from 50 to 1000 ms.",
-        );
+    it("returns stable error codes for the UI catalog", () => {
+        expect(parseDelay("", 50, 1000).error).toBe("empty");
+        expect(parseDelay("200.5", 50, 1000).error).toBe("notWhole");
+        expect(parseDelay("1001", 50, 1000).error).toBe("outOfRange");
     });
 });
 
@@ -55,7 +52,9 @@ describe("draft state", () => {
             leftClickKey: "KeyQ",
             middleClickKey: "KeyW",
             rightClickKey: "KeyE",
+            language: "auto",
         });
+        expect(settingsFromDraft(draftFromSettings(saved), 200)).toEqual(saved);
     });
 
     it("detects changes by parsed delay, not by leading zeros", () => {
@@ -67,6 +66,9 @@ describe("draft state", () => {
         expect(
             isDraftDirty({ ...draft, leftClickKey: "KeyA" }, saved, 200),
         ).toBe(true);
+        expect(isDraftDirty({ ...draft, language: "zh" }, saved, 200)).toBe(
+            true,
+        );
     });
 
     it("finds bindings already used by a different mouse button", () => {

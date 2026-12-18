@@ -4,7 +4,9 @@
 //! user actions, and turns failures into a visible error instead of leaving
 //! a tray icon that looks healthy while everything is broken.
 
-use enable_touchpad_backend::config::{MAX_HOLD_DELAY_MS, MIN_HOLD_DELAY_MS, Settings};
+use enable_touchpad_backend::config::{
+    LanguagePreference, MAX_HOLD_DELAY_MS, MIN_HOLD_DELAY_MS, Settings,
+};
 use enable_touchpad_backend::keys::SUPPORTED_CODES;
 use enable_touchpad_backend::{Backend, BackendStatus};
 use serde::{Deserialize, Serialize};
@@ -34,6 +36,86 @@ const TRAY_ICON_OFF_PNG: &[u8] = include_bytes!("../../assets/icon_off_32.png");
 const TRAY_ICON_LAYER_PNG: &[u8] = include_bytes!("../../assets/icon_layer_32.png");
 /// How often the tray polls for layer or watchdog changes.
 const STATUS_POLL_INTERVAL: Duration = Duration::from_millis(100);
+/// Mask for the primary language ID in a Windows LANGID.
+const PRIMARY_LANGUAGE_MASK: u16 = 0x03ff;
+/// Windows primary language ID for Chinese variants.
+const LANG_CHINESE: u16 = 0x04;
+
+/// Resolved interface language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum UiLanguage {
+    /// Simplified Chinese interface text.
+    Zh,
+    /// English interface text.
+    En,
+}
+
+impl UiLanguage {
+    /// Resolve a preference against the Windows display language.
+    fn resolve(preference: LanguagePreference, system: Self) -> Self {
+        match preference {
+            LanguagePreference::Auto => system,
+            LanguagePreference::Zh => Self::Zh,
+            LanguagePreference::En => Self::En,
+        }
+    }
+
+    /// Map a Windows LANGID to Chinese or the English fallback.
+    fn from_language_id(language_id: u16) -> Self {
+        if language_id & PRIMARY_LANGUAGE_MASK == LANG_CHINESE {
+            Self::Zh
+        } else {
+            Self::En
+        }
+    }
+}
+
+/// Native tray labels and tooltip fragments.
+struct NativeText {
+    enable: &'static str,
+    settings: &'static str,
+    quit: &'static str,
+    backend_unavailable: &'static str,
+    paused: &'static str,
+    touchpad_unavailable: &'static str,
+    layer_active: &'static str,
+    active: &'static str,
+    enable_switch_error: &'static str,
+}
+
+/// English tray text.
+const NATIVE_EN: NativeText = NativeText {
+    enable: "Enable",
+    settings: "Settings…",
+    quit: "Quit",
+    backend_unavailable: "backend unavailable",
+    paused: "paused",
+    touchpad_unavailable: "touchpad unavailable",
+    layer_active: "mouse layer active",
+    active: "active",
+    enable_switch_error: "Could not change the enable switch",
+};
+
+/// Simplified Chinese tray text.
+const NATIVE_ZH: NativeText = NativeText {
+    enable: "启用",
+    settings: "设置…",
+    quit: "退出",
+    backend_unavailable: "后端不可用",
+    paused: "已暂停",
+    touchpad_unavailable: "触摸板不可用",
+    layer_active: "鼠标层已激活",
+    active: "已启用",
+    enable_switch_error: "无法切换启用开关",
+};
+
+fn native_text(language: UiLanguage) -> &'static NativeText {
+    match language {
+        UiLanguage::Zh => &NATIVE_ZH,
+        UiLanguage::En => &NATIVE_EN,
+    }
+}
 
 /// Running Tauri application.
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -55,6 +137,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
+    let system_language = UiLanguage::from_language_id(etp_ffi::locale::user_ui_language_id());
     let log_path =
         enable_touchpad_backend::logging::log_path().map(|path| path.display().to_string());
     let (backend, startup_error) = match Backend::start() {
@@ -71,6 +154,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         last_error: Mutex::new(None),
         tray: Mutex::new(None),
         log_path,
+        system_language,
         exiting: AtomicBool::new(false),
         toggling: AtomicBool::new(false),
         published: Mutex::new(None),
@@ -87,25 +171,27 @@ fn setup_tray(app: &App) -> tauri::Result<()> {
     let state = app.state::<AppState>();
     let signal = state.current_signal();
     let backend_available = state.backend.is_some();
+    let language = state.current_language();
+    let text = native_text(language);
 
     let enable = CheckMenuItem::with_id(
         app,
         MENU_ENABLE,
-        "Enable",
+        text.enable,
         backend_available,
         signal.feature_enabled,
         None::<&str>,
     )?;
-    let settings = MenuItem::with_id(app, MENU_SETTINGS, "Settings…", true, None::<&str>)?;
+    let settings = MenuItem::with_id(app, MENU_SETTINGS, text.settings, true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
-    let quit = MenuItem::with_id(app, MENU_QUIT, "Quit", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, MENU_QUIT, text.quit, true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&enable, &settings, &separator, &quit])?;
 
     let initial_icon = icons.for_signal(&signal);
     let tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(initial_icon)
         .menu(&menu)
-        .tooltip(tooltip(&signal, backend_available))
+        .tooltip(tooltip(&signal, backend_available, language))
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| handle_menu_event(app, &event))
         .on_tray_icon_event(|tray, event| handle_tray_icon_event(tray, &event))
@@ -114,6 +200,8 @@ fn setup_tray(app: &App) -> tauri::Result<()> {
     let handles = TrayHandles {
         tray,
         enable,
+        settings,
+        quit,
         icons,
     };
     *lock(&state.tray) = Some(handles.clone());
@@ -174,7 +262,10 @@ fn toggle_feature(app: &AppHandle) {
                     log::info!("feature_enabled set to {target}");
                 }
                 Err(error) => {
-                    let message = format!("Could not change the enable switch: {error}");
+                    let message = format!(
+                        "{}: {error}",
+                        native_text(state.current_language()).enable_switch_error
+                    );
                     log::error!("{message}");
                     state.set_last_error(Some(message));
                 }
@@ -254,9 +345,20 @@ fn update_tray(state: &AppState, signal: &BackendSignal, backend_available: bool
     let Some(handles) = state.tray_handles() else {
         return;
     };
+    let language = state.current_language();
+    let text = native_text(language);
 
     if let Err(error) = handles.enable.set_checked(signal.feature_enabled) {
         log::warn!("could not update the Enable menu item: {error}");
+    }
+    if let Err(error) = handles.enable.set_text(text.enable) {
+        log::warn!("could not update the Enable label: {error}");
+    }
+    if let Err(error) = handles.settings.set_text(text.settings) {
+        log::warn!("could not update the Settings label: {error}");
+    }
+    if let Err(error) = handles.quit.set_text(text.quit) {
+        log::warn!("could not update the Quit label: {error}");
     }
     let enable_available = backend_available && !state.toggling.load(Ordering::Acquire);
     if let Err(error) = handles.enable.set_enabled(enable_available) {
@@ -268,24 +370,26 @@ fn update_tray(state: &AppState, signal: &BackendSignal, backend_available: bool
     }
     if let Err(error) = handles
         .tray
-        .set_tooltip(Some(tooltip(signal, backend_available)))
+        .set_tooltip(Some(tooltip(signal, backend_available, language)))
     {
         log::warn!("could not update the tray tooltip: {error}");
     }
 }
 
-fn tooltip(signal: &BackendSignal, backend_available: bool) -> String {
-    if !backend_available {
-        "enable-touchpad — backend unavailable".to_string()
+fn tooltip(signal: &BackendSignal, backend_available: bool, language: UiLanguage) -> String {
+    let text = native_text(language);
+    let detail = if !backend_available {
+        text.backend_unavailable
     } else if !signal.feature_enabled {
-        "enable-touchpad — paused".to_string()
+        text.paused
     } else if !signal.touchpad_available {
-        "enable-touchpad — touchpad unavailable".to_string()
+        text.touchpad_unavailable
     } else if signal.layer_active {
-        "enable-touchpad — mouse layer active".to_string()
+        text.layer_active
     } else {
-        "enable-touchpad — active".to_string()
-    }
+        text.active
+    };
+    format!("enable-touchpad — {detail}")
 }
 
 fn load_icons() -> tauri::Result<TrayIcons> {
@@ -348,6 +452,8 @@ async fn save_settings(app: AppHandle, settings: SettingsDto) -> Result<EditorSt
     backend
         .apply_settings(settings.into_settings())
         .map_err(|error| error.to_string())?;
+    let signal = state.current_signal();
+    update_tray(&state, &signal, state.backend.is_some());
     state.editor_state()
 }
 
@@ -385,6 +491,8 @@ impl TrayIcons {
 struct TrayHandles {
     tray: TrayIcon,
     enable: CheckMenuItem<tauri::Wry>,
+    settings: MenuItem<tauri::Wry>,
+    quit: MenuItem<tauri::Wry>,
     icons: TrayIcons,
 }
 
@@ -394,12 +502,23 @@ struct AppState {
     last_error: Mutex<Option<String>>,
     tray: Mutex<Option<TrayHandles>>,
     log_path: Option<String>,
+    system_language: UiLanguage,
     exiting: AtomicBool,
     toggling: AtomicBool,
     published: Mutex<Option<BackendSignal>>,
 }
 
 impl AppState {
+    fn current_language(&self) -> UiLanguage {
+        let preference = self
+            .backend
+            .as_ref()
+            .map_or(LanguagePreference::Auto, |backend| {
+                backend.settings().language
+            });
+        UiLanguage::resolve(preference, self.system_language)
+    }
+
     fn tray_handles(&self) -> Option<TrayHandles> {
         lock(&self.tray).clone()
     }
@@ -441,6 +560,7 @@ impl AppState {
             status: StatusDto::from_status(backend.status()),
             error: self.last_error(),
             log_path: self.log_path.clone(),
+            system_language: self.system_language,
         })
     }
 
@@ -508,6 +628,7 @@ struct SettingsDto {
     left_click_key: String,
     middle_click_key: String,
     right_click_key: String,
+    language: LanguagePreference,
 }
 
 impl SettingsDto {
@@ -517,6 +638,7 @@ impl SettingsDto {
             left_click_key: settings.left_click_key,
             middle_click_key: settings.middle_click_key,
             right_click_key: settings.right_click_key,
+            language: settings.language,
         }
     }
 
@@ -526,6 +648,7 @@ impl SettingsDto {
             left_click_key: self.left_click_key,
             middle_click_key: self.middle_click_key,
             right_click_key: self.right_click_key,
+            language: self.language,
         }
     }
 }
@@ -539,11 +662,15 @@ struct EditorStateDto {
     status: StatusDto,
     error: Option<String>,
     log_path: Option<String>,
+    system_language: UiLanguage,
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BackendSignal, BackendStatus, StatusDto, tooltip};
+    use super::{
+        BackendSignal, BackendStatus, LanguagePreference, StatusDto, UiLanguage, native_text,
+        tooltip,
+    };
 
     fn signal(
         feature_enabled: bool,
@@ -574,20 +701,58 @@ mod tests {
     #[test]
     fn tooltip_reports_layer_activity_and_warnings() {
         assert_eq!(
-            tooltip(&signal(true, true, true), true),
+            tooltip(&signal(true, true, true), true, UiLanguage::En),
             "enable-touchpad — mouse layer active"
         );
         assert_eq!(
-            tooltip(&signal(true, false, true), true),
+            tooltip(&signal(true, false, true), true, UiLanguage::En),
             "enable-touchpad — touchpad unavailable"
         );
         assert_eq!(
-            tooltip(&signal(false, true, false), true),
+            tooltip(&signal(false, true, false), true, UiLanguage::En),
             "enable-touchpad — paused"
         );
         assert_eq!(
-            tooltip(&signal(true, true, false), false),
+            tooltip(&signal(true, true, false), false, UiLanguage::En),
             "enable-touchpad — backend unavailable"
         );
+        assert_eq!(
+            tooltip(&signal(true, true, true), true, UiLanguage::Zh),
+            "enable-touchpad — 鼠标层已激活"
+        );
+        assert_eq!(
+            tooltip(&signal(false, true, false), true, UiLanguage::Zh),
+            "enable-touchpad — 已暂停"
+        );
+    }
+
+    #[test]
+    fn ui_language_preference_resolves_against_the_system_language() {
+        assert_eq!(
+            UiLanguage::resolve(LanguagePreference::Auto, UiLanguage::Zh),
+            UiLanguage::Zh
+        );
+        assert_eq!(
+            UiLanguage::resolve(LanguagePreference::Auto, UiLanguage::En),
+            UiLanguage::En
+        );
+        assert_eq!(
+            UiLanguage::resolve(LanguagePreference::En, UiLanguage::Zh),
+            UiLanguage::En
+        );
+        assert_eq!(
+            UiLanguage::resolve(LanguagePreference::Zh, UiLanguage::En),
+            UiLanguage::Zh
+        );
+    }
+
+    #[test]
+    fn language_ids_use_the_primary_language() {
+        assert_eq!(UiLanguage::from_language_id(0x0804), UiLanguage::Zh);
+        assert_eq!(UiLanguage::from_language_id(0x0404), UiLanguage::Zh);
+        assert_eq!(UiLanguage::from_language_id(0x0409), UiLanguage::En);
+        assert_eq!(UiLanguage::from_language_id(0x0411), UiLanguage::En);
+        assert_eq!(native_text(UiLanguage::Zh).enable, "启用");
+        assert_eq!(native_text(UiLanguage::Zh).settings, "设置…");
     }
 }

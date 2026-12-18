@@ -32,6 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   layer is being held. The app polls it for the three tray icon states and
   tooltips, and pushes changed state to the settings window; its status pill
   shows paused, unavailable, active and layer-active states.
+- **Bilingual interface** — the tray menu, tooltips and settings window render
+  in Simplified Chinese or English. The default follows the Windows display
+  language (Chinese variants use Chinese, everything else English); the
+  settings header selector can choose System, English or 中文 and saves with the
+  other settings. The light/dark palette continues to follow the Windows app
+  theme without a stored override.
 - **Strict frontend gates** — Node/pnpm setup action, TypeScript strictness
   (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`),
   ESLint `strictTypeChecked` + `eslint-plugin-svelte`, `svelte-check`,
@@ -59,12 +65,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   release profile. The Windows archive now contains the Tauri app; Linux and
   macOS remain diagnostic stubs.
 - **Config and release data** — `feature_enabled` is back in `config.json`;
-  the old `capslock_key` field is still ignored. Release/test-build package
-  and binary names come from `app/Cargo.toml`, while the release version is
-  the shared workspace version.
+  `language` selects `auto`, `zh` or `en` (default `auto`), and the old
+  `capslock_key` field is still ignored. Release/test-build package and binary
+  names come from `app/Cargo.toml`, while the release version is the shared
+  workspace version.
 - **Input engine and safety** — dynamic loopback control port, confirmed
   reload responses, atomic generated-config writes, and the repeat filter
   still installed lazily after kanata's hook.
+- **Settings saves** — a language-only save persists and refreshes the tray
+  without reloading kanata; input changes still hot-apply through the
+  confirmed reload.
 - **Icons and assets** — `assets/icon.ico`, `icon_16.png` and `icon_32.png` now
   feed the Tauri Windows resource, settings window and tray; the previous icon
   resources in the root build script were removed.
@@ -100,12 +110,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Footer button labels** — the Revert, Save changes and Quit labels now use
   explicit flex centering instead of relying on WebView2's native button
   baseline; they no longer sit against the top edge.
-- **Settings window review pass** — custom buttons and inputs opt out of
-  native appearance. The delay steppers disable at the 50 ms and 1000 ms
-  bounds, an invalid delay gets an error border and its message in the footer
-  row, small text uses a darker secondary color in light mode, and the fatal
-  screen scrolls when its content is taller than the window. Inputs and error
-  messages can be selected.
+- **Settings window review pass** — custom buttons, inputs and the language
+  select opt out of native appearance. The delay steppers disable at the 50 ms
+  and 1000 ms bounds, an invalid delay gets an error border and its message in
+  the footer row, small text uses a darker secondary color in light mode, and
+  the fatal screen scrolls when its content is taller than the window. Inputs
+  and error messages can be selected.
 
 ## [0.1.0] - 2026-09-05
 
