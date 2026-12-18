@@ -4,13 +4,23 @@
 
 | Path | Purpose |
 |------|---------|
-| `src/main.rs` | headless backend entry point: version flag, config load, engine start, watchdog, repeat filter, lifecycle |
-| `src/config_store.rs` | `config.json` persistence: load, first-run default file, atomic save |
-| `src/logging.rs` | file logging setup with a fallback to the executable directory |
-| `src/watchdog.rs` | precision-touchpad state watchdog and deterministic soft-toggle corrections |
-| `etp-core/` | cross-platform domain layer: config model, key allowlist, kanata config generator (unit-tested on Linux) |
-| `etp-platform/` | single platform-adaptation layer: `Platform` trait + Windows adapter (embedded kanata engine, touchpad state) and non-Windows fallback |
-| `etp-ffi/` | Windows-only FFI leaf crate: touchpad state query, Ctrl+Win+F24 chord injection, auto-repeat filter, named-mutex instance lock |
+| `src/lib.rs` | backend library: module exports and the headless Windows `run()` composition root |
+| `src/main.rs` | binary entry point: `--version` and the non-Windows stub |
+| `src/config.rs` | `AppConfig` model, defaults, validation, `config.json` load/save |
+| `src/error.rs` | shared `BackendError` type |
+| `src/keys.rs` | bindable-key allowlist, W3C/legacy name resolution and Windows VK mapping |
+| `src/generator.rs` | kanata config generator: `tap-hold-press` CapsLock, mouse layer, configured keys |
+| `src/paths.rs` | portable user data-directory resolution |
+| `src/logging.rs` | file logging setup with an executable-directory fallback |
+| `src/instance.rs` | single-instance guard backed by an OS file lock |
+| `src/engine/mod.rs` | engine boundary, compile-time platform selection and `LayerEvent` |
+| `src/engine/windows.rs` | embedded kanata, loopback layer monitor and lazy auto-repeat-filter install |
+| `src/engine/unsupported.rs` | non-Windows engine placeholder |
+| `src/touchpad/mod.rs` | the only platform seam: `Touchpad` trait, `SyncOutcome`, compile-time `current()` |
+| `src/touchpad/windows.rs` | Windows 11 precision-touchpad state query and Ctrl+Win+F24 chord control |
+| `src/touchpad/unsupported.rs` | non-Windows touchpad placeholder |
+| `src/watchdog.rs` | desired-state policy: layer on/off, settle guard, failure backoff |
+| `etp-ffi/` | Windows-only FFI leaf crate: touchpad state query, chord injection, auto-repeat filter |
 | `assets/` | retained icon/logo assets: multi-size `icon.ico` (exe resource), `icon_16.png` / `icon_32.png` for a future frontend, `src/` original artwork, `make_icons.py` regeneration script |
 | `build.rs` | embeds `assets/icon.ico` as the executable's icon resource (skipped with a warning where no Win32 resource compiler exists) |
 | `tests/cli.rs` | smoke test for the binary's `--version` output |

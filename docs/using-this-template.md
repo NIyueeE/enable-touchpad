@@ -20,7 +20,7 @@ grep -rn "enable-touchpad" . --exclude-dir={.git,target}
 | 3 | `README.md` / `README.zh.md` | title, badge URLs, clone URL, intro text |
 | 4 | `LICENSE` / `LICENSE-MIT` / `LICENSE-APACHE` | copyright holder and year |
 | 5 | `SECURITY.md`, `CONTRIBUTING.md`, `AGENTS.md` | optional: adjust contact or wording |
-| 6 | `src/main.rs` | crate-level doc comment (missing_docs is enforced) |
+| 6 | `src/lib.rs`, `src/main.rs` | crate-level doc comments (missing_docs is enforced) |
 | 7 | `justfile` | top comment (cosmetic) |
 
 The binary name, release archive paths, test-build artifact paths and image

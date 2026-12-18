@@ -18,6 +18,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   defaults on first run), starts the embedded kanata engine, installs the
   auto-repeat filter and runs the touchpad watchdog. A `--version` flag was
   added for the template's binary smoke test.
+- **Tap/hold CapsLock**: a quick tap toggles Caps Lock normally; holding past
+  the new configurable `hold_delay_ms` enters the touchpad layer, where the
+  three configured keys emit left, middle and right clicks. The generator
+  uses kanata's `tap-hold-press` action; the old layer-inside-CapsLock action
+  and master switch were removed.
+- **Narrowed the platform abstraction to touchpad control**: `Touchpad::sync`
+  is the only platform seam, selected at compile time. `etp-core` and
+  `etp-platform` were folded into the root library; the workspace is now the
+  root package plus the Windows-only `etp-ffi` crate.
+- **Headless lifecycle fixes**: the auto-repeat filter is installed lazily
+  after kanata's hook on its own message-pumping thread; single-instance
+  protection uses a portable OS file lock; Win32 primitives use
+  `windows-sys`; the watchdog enforces off immediately at startup and no
+  longer has a managed/unmanaged master-switch state.
 - Non-Windows targets still compile a stub, now reporting that the touchpad
   backend is Windows 11-only; the five-target release matrix keeps shipping
   those stubs.
@@ -28,6 +42,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Dioxus desktop settings window, tray icon and menu, main-thread door,
   and cursor badge, together with their dependencies. The frontend technology
   and framework will be reconsidered separately.
+- The `feature_enabled` and `capslock_key` config fields, the broad `Platform`
+  trait, the `etp-core` and `etp-platform` crates, the named-mutex instance
+  lock and the legacy blind-toggle fallback when the touchpad state query is
+  unavailable.
 
 ### Fixed
 

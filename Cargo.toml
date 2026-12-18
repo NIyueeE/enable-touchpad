@@ -7,8 +7,8 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/NIyueeE/enable-touchpad"
 
 [workspace]
-members = [".", "etp-core", "etp-platform", "etp-ffi"]
-default-members = [".", "etp-core", "etp-platform", "etp-ffi"]
+members = [".", "etp-ffi"]
+default-members = [".", "etp-ffi"]
 resolver = "3"
 
 # Distribution binaries: thin LTO, one codegen unit, abort on panic, stripped
@@ -32,11 +32,15 @@ dbg_macro = "deny"
 todo = "warn"
 
 [target."cfg(windows)".dependencies]
-etp-core = { version = "0.1.0", path = "etp-core" }
 etp-ffi = { version = "0.1.0", path = "etp-ffi" }
-etp-platform = { version = "0.1.0", path = "etp-platform" }
-log = "0.4.34"
-simplelog = "0.12.2"
+kanata = { version = "1.11.0", default-features = false, features = ["tcp_server", "win_sendinput_send_scancodes"] }
 
 [build-dependencies]
 winresource = "0.1.31"
+
+[dependencies]
+dirs = "5.0.1"
+log = "0.4.34"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+simplelog = "0.12.2"

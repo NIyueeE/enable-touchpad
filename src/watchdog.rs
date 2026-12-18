@@ -1,255 +1,192 @@
-//! Touchpad state watchdog (application layer).
+//! Touchpad state watchdog.
 //!
-//! The platform layer knows *how* to read and toggle the touchpad; this
-//! module knows *when*: the system flips the precision touchpad on/off on our
-//! Ctrl+Win+F24 chord taps, so the watchdog reads the official state back
-//! through [`Platform::touchpad_enabled`] and corrects drift — whenever the
-//! layer key is **not** held, the touchpad must be off. Correction reuses the
-//! same soft toggle ([`Platform::tap_toggle_chord`]), so no device is ever
-//! disabled.
-//!
-//! Managed/unmanaged: when the master switch is off, the touchpad is left to
-//! the system (expected state "unmanaged") and the watchdog does nothing.
+//! The input engine reports when the touchpad layer is active. The watchdog
+//! keeps the desired touchpad state in sync with that layer: on while the
+//! layer is held, off otherwise. All policy lives here; the platform-specific
+//! mechanism stays behind [`Touchpad`].
 
-use etp_platform::{Platform, PlatformError};
+use crate::touchpad::{SyncOutcome, Touchpad};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// Expected state: the feature is off; the touchpad belongs to the system.
-const EXPECTED_UNMANAGED: u8 = 0;
-/// Expected state: no layer key is held, the touchpad must be off.
-const EXPECTED_OFF: u8 = 1;
-/// Expected state: the layer key is held, the touchpad must be on.
-const EXPECTED_ON: u8 = 2;
-
-/// `Platform::touchpad_enabled` usability: 0 unknown, 1 works, 2 unusable
-/// (logged once).
-const SPI_USABLE: u8 = 0;
-/// The query works on this machine.
-const SPI_WORKS: u8 = 1;
-/// The query is unavailable on this machine (logged once).
-const SPI_UNAVAILABLE: u8 = 2;
-
 /// How often the watchdog samples the touchpad state.
 const WATCHDOG_INTERVAL: Duration = Duration::from_millis(1200);
-/// A tap flips the touchpad asynchronously; querying too soon after one can
-/// read the pre-flip state and cause a double tap, so state checks back off
-/// for this long after any tap (ours or a transition's).
+/// A correction may take a moment to reflect in the system state.
 const SETTLE_MS: u64 = 400;
-/// After this many consecutive corrections without effect, pause retries —
-/// tapping every cycle would only spam the log and the keyboard buffer.
-/// The pause is a **timestamp**, never a sleep: the watchdog thread must
-/// keep draining layer events (badge, transitions) while retries are off.
+/// After this many consecutive failed corrections, pause idle retries.
 const FAILURE_BACKOFF_THRESHOLD: u8 = 3;
+/// How long idle corrections are paused after repeated failures.
 const FAILURE_BACKOFF_MS: u64 = 60_000;
 
-/// Shared watchdog state, updated by the managed-state call (master switch),
-/// the layer-change channel (expected on/off), and the watchdog thread itself.
-pub struct WatchdogState {
-    platform: &'static dyn Platform,
-    /// Expected touchpad state; see the `EXPECTED_*` constants.
-    expected: AtomicU8,
-    /// Millis since the last chord tap (ours, or the press/release taps kanata
-    /// sent on a layer change) — corrections back off around them to avoid
-    /// racing the state flip they cause.
-    last_tap_ms: AtomicU64,
-    /// Consecutive corrections that did not turn the touchpad off.
+/// Desired-state watchdog for one [`Touchpad`].
+pub struct Watchdog<T: Touchpad> {
+    touchpad: T,
+    layer_active: AtomicBool,
+    last_attempt_ms: AtomicU64,
     consecutive_failures: AtomicU8,
-    /// `Platform::touchpad_enabled` usability; see the `SPI_*` constants.
-    query_usability: AtomicU8,
-    /// Epoch-ms until which idle correction retries are paused (a timestamp,
-    /// so correcting never sleeps the watchdog thread).
     backoff_until_ms: AtomicU64,
+    unavailable: AtomicBool,
 }
 
-impl WatchdogState {
-    /// Create the shared state for the process-wide [`Platform`] adapter.
-    #[must_use]
-    pub fn new(platform: &'static dyn Platform) -> Self {
+impl<T: Touchpad> Watchdog<T> {
+    /// Create a watchdog with the layer initially inactive.
+    pub fn new(touchpad: T) -> Self {
         Self {
-            platform,
-            expected: AtomicU8::new(EXPECTED_UNMANAGED),
-            last_tap_ms: AtomicU64::new(0),
+            touchpad,
+            layer_active: AtomicBool::new(false),
+            last_attempt_ms: AtomicU64::new(0),
             consecutive_failures: AtomicU8::new(0),
-            query_usability: AtomicU8::new(SPI_USABLE),
             backoff_until_ms: AtomicU64::new(0),
+            unavailable: AtomicBool::new(false),
         }
     }
 
-    /// Record that a Ctrl+Win+F24 chord just flew (the state flip lags a bit).
-    pub fn mark_tap_now(&self) {
-        self.last_tap_ms.store(now_ms(), Ordering::Relaxed);
+    /// Report that the touchpad layer became active or inactive.
+    pub fn set_layer_active(&self, active: bool) {
+        self.layer_active.store(active, Ordering::Relaxed);
+        self.sync_desired(false);
     }
 
-    /// The platform engine reported a layer change: holding the layer key
-    /// means the touchpad should be on, releasing it means off.
+    /// Enforce the current desired state immediately.
     ///
-    /// The desired state is applied **deterministically**: the official
-    /// touchpad state is queried and the chord is tapped only on a mismatch.
-    /// (The chord is a toggle — blind-firing it used to invert the state
-    /// whenever the touchpad was already on.) Machines without the state
-    /// query keep the legacy blind tap per transition.
-    pub fn set_expected(&self, on: bool) {
-        self.expected.store(
-            if on { EXPECTED_ON } else { EXPECTED_OFF },
-            Ordering::Relaxed,
-        );
-        etp_ffi::repeat_filter::set_active(on);
-        self.verify_now(on);
+    /// This is also what the watchdog loop does when it starts, so the
+    /// touchpad is turned off at startup rather than after the first interval.
+    pub fn enforce_now(&self) {
+        self.sync_desired(false);
     }
 
-    /// One immediate desired-state check for a layer transition. If a very
-    /// recent tap may still be settling (stale read risk), skip — the
-    /// periodic tick re-checks within ~1.2 s.
-    fn verify_now(&self, desired: bool) {
-        if now_ms().saturating_sub(self.last_tap_ms.load(Ordering::Relaxed)) < SETTLE_MS {
-            return;
-        }
-        match self.platform.touchpad_enabled() {
-            Ok(actual) => {
-                self.query_usability.store(SPI_WORKS, Ordering::Relaxed);
-                if actual == desired {
-                    self.consecutive_failures.store(0, Ordering::Relaxed);
-                } else {
-                    log::info!(
-                        "layer transition: touchpad expected on={desired}, actual on={actual}"
-                    );
-                    self.correct();
-                }
-            }
-            Err(e) => {
-                // No state query (pre-Win11 / no precision touchpad): keep
-                // the legacy blind toggle per transition.
-                self.report_unusable(&e);
-                let _ = self.platform.tap_toggle_chord();
-            }
-        }
-        self.mark_tap_now();
-    }
-
-    /// Managed state changed (startup config, or a future frontend call):
-    /// unmanaged means hands off.
+    /// Run the watchdog on the current thread.
     ///
-    /// Turning the feature off **while the layer was held** is a special case:
-    /// the engine reload removes the layer entirely, so the physical key
-    /// release will never produce a layer-exit event (and its release chord)
-    /// again — the touchpad would stay on forever with nobody correcting it.
-    /// If the system still reports the touchpad enabled, fire one soft toggle
-    /// before going unmanaged. The query guard keeps a blind tap from
-    /// *switching the touchpad on* when it is already off.
-    pub fn set_managed(&self, managed: bool) {
-        etp_ffi::repeat_filter::set_active(false);
-        if managed {
-            self.expected.store(EXPECTED_OFF, Ordering::Relaxed);
-            return;
-        }
-        let was_on = self.expected.swap(EXPECTED_UNMANAGED, Ordering::Relaxed) == EXPECTED_ON;
-        if was_on && matches!(self.platform.touchpad_enabled(), Ok(true)) {
-            log::info!("feature disabled while the layer was held; sending one release tap");
-            self.mark_tap_now();
-            if let Err(e) = self.platform.tap_toggle_chord() {
-                log::error!("release tap after unmanaging failed: {e}");
-            }
-        }
-    }
-
-    /// Run the watchdog loop on the current thread: process layer-change
-    /// events as they arrive and sample the touchpad state once per interval.
-    pub fn run(self: &Arc<Self>, layer_events: &Receiver<bool>) {
+    /// Layer events arrive immediately; the periodic tick keeps the touchpad
+    /// off outside the layer and corrects state drift.
+    pub fn run(&self, layer_events: &Receiver<bool>) {
+        self.enforce_now();
         loop {
             match layer_events.recv_timeout(WATCHDOG_INTERVAL) {
-                Ok(on) => {
-                    self.set_expected(on);
-                }
-                Err(RecvTimeoutError::Timeout) => self.tick(),
+                Ok(active) => self.set_layer_active(active),
+                Err(RecvTimeoutError::Timeout) => self.sync_desired(true),
                 Err(RecvTimeoutError::Disconnected) => {
-                    // The engine died without layer events; keep enforcing
-                    // "off while idle" with the platform query alone. Note
-                    // that `recv_timeout` returns `Disconnected` immediately
-                    // without waiting once the sender is gone — sleep here so
-                    // this branch cannot degenerate into a busy spin loop.
+                    // The engine died, so the layer can no longer be active.
+                    // Force the safe off state and avoid a busy loop:
+                    // `recv_timeout` returns Disconnected immediately once
+                    // the sender is gone.
+                    self.layer_active.store(false, Ordering::Relaxed);
+                    self.sync_desired(false);
                     std::thread::sleep(WATCHDOG_INTERVAL);
-                    self.tick();
                 }
             }
         }
     }
 
-    /// One watchdog cycle: enforce the expected state (off while idle, on
-    /// while held) with at most one soft toggle.
-    fn tick(&self) {
-        let expected = self.expected.load(Ordering::Relaxed);
-        if expected == EXPECTED_UNMANAGED {
+    /// Apply the desired state, guarding against stale post-tap reads and,
+    /// for periodic ticks, against a failure backoff.
+    fn sync_desired(&self, respect_backoff: bool) {
+        if self.unavailable.load(Ordering::Relaxed) {
             return;
         }
-        if now_ms() < self.backoff_until_ms.load(Ordering::Relaxed) {
+        let now = now_ms();
+        if respect_backoff && now < self.backoff_until_ms.load(Ordering::Relaxed) {
             return;
         }
-        if now_ms().saturating_sub(self.last_tap_ms.load(Ordering::Relaxed)) < SETTLE_MS {
+        if now.saturating_sub(self.last_attempt_ms.load(Ordering::Relaxed)) < SETTLE_MS {
             return;
         }
-        match self.platform.touchpad_enabled() {
-            Err(e) => self.report_unusable(&e),
-            Ok(actual) => {
-                self.query_usability.store(SPI_WORKS, Ordering::Relaxed);
-                let desired = expected == EXPECTED_ON;
-                if actual == desired {
-                    self.consecutive_failures.store(0, Ordering::Relaxed);
-                } else {
-                    log::info!("idle check: touchpad expected on={desired}, actual on={actual}");
-                    self.correct();
+        let desired = self.layer_active.load(Ordering::Relaxed);
+        match self.touchpad.sync(desired) {
+            Ok(SyncOutcome::InSync) => {
+                self.consecutive_failures.store(0, Ordering::Relaxed);
+            }
+            Ok(SyncOutcome::Corrected) => {
+                self.record_attempt(now);
+                log::info!("touchpad state corrected to on={desired}");
+                self.record_failure(now);
+            }
+            Ok(SyncOutcome::Unsupported) => {
+                if !self.unavailable.swap(true, Ordering::Relaxed) {
+                    log::warn!("touchpad control unavailable on this system; watchdog disabled");
                 }
+            }
+            Err(error) => {
+                self.record_attempt(now);
+                log::error!("touchpad sync failed: {error}");
+                self.record_failure(now);
             }
         }
     }
 
-    /// State mismatch: the touchpad is not in the expected state. Send one
-    /// soft toggle and log it.
-    fn correct(&self) {
-        let desired = self.expected.load(Ordering::Relaxed) == EXPECTED_ON;
-        log::info!("touchpad state mismatch (expected on: {desired}); sending soft toggle");
-        self.mark_tap_now();
-        if let Err(e) = self.platform.tap_toggle_chord() {
-            log::error!("state correction failed to reach kanata: {e}");
-            return;
-        }
+    fn record_attempt(&self, now: u64) {
+        self.last_attempt_ms.store(now, Ordering::Relaxed);
+    }
+
+    fn record_failure(&self, now: u64) {
         let failures = self.consecutive_failures.fetch_add(1, Ordering::Relaxed) + 1;
         if failures >= FAILURE_BACKOFF_THRESHOLD {
-            // Timestamp only — a sleeping watchdog would freeze layer-event
-            // processing (badge stuck, transitions dead) for a whole minute.
-            self.backoff_until_ms
-                .store(now_ms() + FAILURE_BACKOFF_MS, Ordering::Relaxed);
             self.consecutive_failures.store(0, Ordering::Relaxed);
+            self.backoff_until_ms
+                .store(now + FAILURE_BACKOFF_MS, Ordering::Relaxed);
             log::warn!(
-                "correction did not stick after {failures} attempts; pausing idle retries for 60s \
-                 (layer transitions and the badge keep working)"
-            );
-        }
-    }
-
-    /// Log query unusability once (or again after it came back).
-    fn report_unusable(&self, e: &PlatformError) {
-        let previous = self
-            .query_usability
-            .swap(SPI_UNAVAILABLE, Ordering::Relaxed);
-        if previous != SPI_UNAVAILABLE {
-            log::warn!(
-                "touchpad state query unavailable ({e}); state correction disabled \
-                 (needs Windows 11 and a precision touchpad)"
+                "touchpad corrections did not stick after {failures} attempts; \
+                 pausing idle retries for 60s"
             );
         }
     }
 }
 
-/// Spawn the watchdog thread (call once at startup).
-pub fn spawn(state: Arc<WatchdogState>, layer_events: Receiver<bool>) {
-    std::thread::spawn(move || state.run(&layer_events));
+/// Spawn the watchdog thread.
+pub fn spawn<T>(
+    state: Arc<Watchdog<T>>,
+    layer_events: Receiver<bool>,
+) -> std::thread::JoinHandle<()>
+where
+    T: Touchpad + 'static,
+{
+    std::thread::spawn(move || state.run(&layer_events))
 }
 
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or_default())
+        .map_or(0, |duration| {
+            u64::try_from(duration.as_millis()).unwrap_or_default()
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SyncOutcome, Touchpad, Watchdog};
+    use crate::error::BackendError;
+    use std::sync::{Arc, Mutex};
+
+    struct MockTouchpad {
+        calls: Arc<Mutex<Vec<bool>>>,
+        outcome: SyncOutcome,
+    }
+
+    impl Touchpad for MockTouchpad {
+        fn sync(&self, desired: bool) -> Result<SyncOutcome, BackendError> {
+            let Ok(mut calls) = self.calls.lock() else {
+                panic!("mock call log poisoned");
+            };
+            calls.push(desired);
+            Ok(self.outcome)
+        }
+    }
+
+    #[test]
+    fn layer_state_drives_desired_touchpad_state() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let watchdog = Watchdog::new(MockTouchpad {
+            calls: Arc::clone(&calls),
+            outcome: SyncOutcome::InSync,
+        });
+        watchdog.enforce_now();
+        watchdog.set_layer_active(true);
+        watchdog.set_layer_active(false);
+        let Ok(calls) = calls.lock() else {
+            panic!("mock call log poisoned");
+        };
+        assert_eq!(*calls, [false, true, false]);
+    }
 }

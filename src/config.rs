@@ -1,0 +1,276 @@
+//! User configuration model and persistence.
+//!
+//! The frontend is not part of this build, so `config.json` is the
+//! configuration surface. Missing fields take their defaults, which keeps
+//! older config files loadable after the schema was reduced to the tap/hold
+//! layer.
+
+use crate::error::BackendError;
+use crate::keys;
+use crate::paths;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+/// Default delay before holding `CapsLock` activates the touchpad layer.
+pub const DEFAULT_HOLD_DELAY_MS: u16 = 200;
+/// Smallest accepted hold delay.
+pub const MIN_HOLD_DELAY_MS: u16 = 50;
+/// Largest accepted hold delay.
+pub const MAX_HOLD_DELAY_MS: u16 = 1000;
+/// Default key for the left mouse button.
+pub const DEFAULT_LEFT_CLICK_KEY: &str = "KeyQ";
+/// Default key for the middle mouse button.
+pub const DEFAULT_MIDDLE_CLICK_KEY: &str = "KeyW";
+/// Default key for the right mouse button.
+pub const DEFAULT_RIGHT_CLICK_KEY: &str = "KeyE";
+
+/// Contents of `%APPDATA%\enable-touchpad\config.json` on Windows.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct AppConfig {
+    /// Time in milliseconds `CapsLock` must be held to enter the layer.
+    ///
+    /// Releasing before this delay performs a normal `CapsLock` tap.
+    pub hold_delay_ms: u16,
+    /// Layer key that performs the left mouse click.
+    pub left_click_key: String,
+    /// Layer key that performs the middle mouse click.
+    pub middle_click_key: String,
+    /// Layer key that performs the right mouse click.
+    pub right_click_key: String,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            hold_delay_ms: DEFAULT_HOLD_DELAY_MS,
+            left_click_key: DEFAULT_LEFT_CLICK_KEY.to_string(),
+            middle_click_key: DEFAULT_MIDDLE_CLICK_KEY.to_string(),
+            right_click_key: DEFAULT_RIGHT_CLICK_KEY.to_string(),
+        }
+    }
+}
+
+impl AppConfig {
+    /// Parse a config file that was previously written by
+    /// [`AppConfig::to_json_pretty`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `text` is not valid JSON or does not match the
+    /// [`AppConfig`] shape.
+    pub fn from_json(text: &str) -> Result<Self, BackendError> {
+        serde_json::from_str(text).map_err(|error| BackendError::new(error.to_string()))
+    }
+
+    /// Serialize the config to pretty-printed JSON for storage.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if serialisation fails.
+    pub fn to_json_pretty(&self) -> Result<String, BackendError> {
+        serde_json::to_string_pretty(self).map_err(|error| BackendError::new(error.to_string()))
+    }
+
+    /// Validate the values that shape the kanata config.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the hold delay is out of range, a key is not
+    /// bindable, or two mouse actions resolve to the same virtual key.
+    pub fn validate(&self) -> Result<(), BackendError> {
+        if !(MIN_HOLD_DELAY_MS..=MAX_HOLD_DELAY_MS).contains(&self.hold_delay_ms) {
+            return Err(BackendError::new(format!(
+                "hold_delay_ms must be between {MIN_HOLD_DELAY_MS} and {MAX_HOLD_DELAY_MS}, got {}",
+                self.hold_delay_ms
+            )));
+        }
+        let left = key_vk("left_click_key", &self.left_click_key)?;
+        let middle = key_vk("middle_click_key", &self.middle_click_key)?;
+        let right = key_vk("right_click_key", &self.right_click_key)?;
+        if left == middle || left == right || middle == right {
+            return Err(BackendError::new(
+                "left_click_key, middle_click_key and right_click_key must be distinct keys",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Window virtual-key code for a configured field.
+fn key_vk(field: &str, value: &str) -> Result<u16, BackendError> {
+    keys::code_to_vk(value).ok_or_else(|| {
+        BackendError::new(format!(
+            "{field} is not a bindable key: {value:?} (expected a W3C code such as KeyQ)"
+        ))
+    })
+}
+
+/// Absolute path of `config.json`.
+///
+/// # Errors
+///
+/// Returns an error when the user data directory cannot be determined or
+/// created.
+pub fn config_path() -> Result<PathBuf, BackendError> {
+    Ok(paths::data_dir()?.join("config.json"))
+}
+
+/// Load the config file, creating a default file on first run.
+///
+/// Invalid files are logged and replaced in memory by the defaults; the file
+/// itself is left alone so the user can fix it.
+#[must_use]
+pub fn load_or_init() -> AppConfig {
+    let path = match config_path() {
+        Ok(path) => path,
+        Err(error) => {
+            log::warn!("config path unavailable: {error}; using defaults");
+            return AppConfig::default();
+        }
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(text) => match AppConfig::from_json(&text) {
+            Ok(config) => match config.validate() {
+                Ok(()) => config,
+                Err(error) => {
+                    log::warn!(
+                        "config {} is invalid: {error}; using defaults",
+                        path.display()
+                    );
+                    AppConfig::default()
+                }
+            },
+            Err(error) => {
+                log::warn!(
+                    "config {} could not be parsed: {error}; using defaults",
+                    path.display()
+                );
+                AppConfig::default()
+            }
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let config = AppConfig::default();
+            match save(&config) {
+                Ok(()) => log::info!("wrote default config to {}", path.display()),
+                Err(error) => {
+                    log::warn!("could not write default config {}: {error}", path.display());
+                }
+            }
+            config
+        }
+        Err(error) => {
+            log::warn!(
+                "config {} could not be read: {error}; using defaults",
+                path.display()
+            );
+            AppConfig::default()
+        }
+    }
+}
+
+/// Persist the config to disk atomically: write a sibling temp file first and
+/// rename it over `config.json`.
+///
+/// # Errors
+///
+/// Returns an error when the config is invalid, the data directory cannot be
+/// resolved, or the file cannot be written.
+pub fn save(config: &AppConfig) -> Result<(), BackendError> {
+    config.validate()?;
+    let path = config_path()?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let json = config.to_json_pretty()?;
+    let temp = path.with_extension("json.tmp");
+    std::fs::write(&temp, json)?;
+    // `fs::rename` replaces the destination on both Unix and Windows.
+    std::fs::rename(&temp, &path)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AppConfig, DEFAULT_HOLD_DELAY_MS, MAX_HOLD_DELAY_MS, MIN_HOLD_DELAY_MS};
+
+    #[test]
+    fn default_values_round_trip_through_json() {
+        let config = AppConfig::default();
+        let Ok(json) = config.to_json_pretty() else {
+            panic!("failed to serialize default config");
+        };
+        let Ok(parsed) = AppConfig::from_json(&json) else {
+            panic!("failed to parse serialized default config");
+        };
+        assert_eq!(parsed, config);
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn removed_fields_are_ignored_and_missing_ones_default() {
+        let json = r#"{
+            "feature_enabled": false,
+            "left_click_key": "q",
+            "middle_click_key": "w",
+            "right_click_key": "e",
+            "capslock_key": "lalt"
+        }"#;
+        let Ok(config) = AppConfig::from_json(json) else {
+            panic!("failed to parse legacy config");
+        };
+        assert_eq!(config.hold_delay_ms, DEFAULT_HOLD_DELAY_MS);
+        assert_eq!(config.left_click_key, "q");
+        assert_eq!(config.middle_click_key, "w");
+        assert_eq!(config.right_click_key, "e");
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn hold_delay_must_be_in_range() {
+        let config = AppConfig {
+            hold_delay_ms: MIN_HOLD_DELAY_MS - 1,
+            ..AppConfig::default()
+        };
+        assert!(config.validate().is_err());
+        let config = AppConfig {
+            hold_delay_ms: MAX_HOLD_DELAY_MS + 1,
+            ..AppConfig::default()
+        };
+        assert!(config.validate().is_err());
+        let config = AppConfig {
+            hold_delay_ms: DEFAULT_HOLD_DELAY_MS,
+            ..AppConfig::default()
+        };
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn duplicate_keys_are_rejected() {
+        let config = AppConfig {
+            middle_click_key: "KeyQ".to_string(),
+            ..AppConfig::default()
+        };
+        assert!(config.validate().is_err());
+        let config = AppConfig {
+            left_click_key: "q".to_string(),
+            middle_click_key: "KeyQ".to_string(),
+            ..AppConfig::default()
+        };
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn unsupported_keys_are_rejected() {
+        let config = AppConfig {
+            right_click_key: "CapsLock".to_string(),
+            ..AppConfig::default()
+        };
+        assert!(config.validate().is_err());
+        let config = AppConfig {
+            right_click_key: "Escape".to_string(),
+            ..AppConfig::default()
+        };
+        assert!(config.validate().is_err());
+    }
+}

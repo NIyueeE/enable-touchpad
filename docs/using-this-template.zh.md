@@ -19,7 +19,7 @@ grep -rn "enable-touchpad" . --exclude-dir={.git,target}
 | 3 | `README.md` / `README.zh.md` | 标题、徽章 URL、克隆 URL、简介文案 |
 | 4 | `LICENSE` / `LICENSE-MIT` / `LICENSE-APACHE` | 版权持有人与年份 |
 | 5 | `SECURITY.md`、`CONTRIBUTING.md`、`AGENTS.md` | 可选:调整联系方式或措辞 |
-| 6 | `src/main.rs` | crate 级文档注释(missing_docs 强制) |
+| 6 | `src/lib.rs`、`src/main.rs` | crate 级文档注释(missing_docs 强制) |
 | 7 | `justfile` | 顶部注释(仅文案) |
 
 二进制名、发布归档路径、test-build 产物路径和镜像 build arg 都来自

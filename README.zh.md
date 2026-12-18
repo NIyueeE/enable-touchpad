@@ -1,6 +1,6 @@
 # enable-touchpad
 
-> 按住一个键，触摸板临时恢复；松开后，触摸板再次软关闭。
+> 按住 `CapsLock` 时临时恢复触摸板，快速点按它仍然正常切换 Caps Lock。
 
 [![CI](https://github.com/NIyueeE/enable-touchpad/actions/workflows/ci.yml/badge.svg)](https://github.com/NIyueeE/enable-touchpad/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE)
@@ -8,8 +8,8 @@
 [English](README.md) | [简体中文](README.zh.md)
 
 `enable-touchpad` 是面向 Windows 11 的无界面后端，适合平时关闭触摸板、但偶尔
-需要短暂使用它的人。它以库的形式内嵌 kanata，监听配置的层键，并让官方精确式
-触摸板状态与该按键保持一致。
+需要短暂使用它的人。按住 `CapsLock` 会进入触摸板层，三个配置键充当主要鼠标键；
+层未激活时触摸板保持关闭。
 
 本仓库是基于当前
 [rust-agents-template](https://github.com/NIyueeE/rust-agents-template)
@@ -21,22 +21,46 @@
 
 ## 后端范围
 
-- **内嵌层引擎** —— kanata 在进程内运行；按住层键会激活鼠标层，触摸板软开关
-  由系统通过 `SendInput` 注入的 Ctrl+Win+F24 组合键完成。
-- **状态看门狗** —— 周期读取官方触摸板状态，并用同一个软开关纠正，因此松开
-  层键或外部改动都不会把触摸板留在错误状态。总开关保存在 `feature_enabled`
-  中，关闭时把触摸板交还系统。
-- **输入修正** —— 命名互斥体单实例保护，以及第二个低级键盘钩子：在鼠标层
-  激活期间吞掉层键的自动重复。
-- **本构建不含界面** —— 没有托盘图标，也没有设置窗口。配置入口是
-  `%APPDATA%\enable-touchpad\config.json`，首次运行会写入默认值；修改后需
-  重启后端。
+- **`CapsLock` 点按/按住** —— 快速点按发出正常的 Caps Lock 切换；按住超过配置
+  的时延后进入触摸板层。
+- **鼠标层** —— 层激活期间，三个配置键分别发出鼠标左、中、右键；层外按键保持
+  原有行为。
+- **触摸板状态** —— 看门狗让触摸板在层激活时开启、其余时间关闭。它查询
+  Windows 11 官方精确式触摸板状态，只在状态需要变化时注入文档规定的
+  Ctrl+Win+F24 驱动热键。
+- **共享输入引擎** —— kanata 在进程内运行，负责点按/按住与层语义。低级键盘
+  钩子在层激活期间吞掉鼠标键的自动重复。
+- **编译期平台切口** —— 只有触摸板控制位于 `src/touchpad/`。每个目标只编译
+  对应的一个实现，其余逻辑跨平台。
+- **本构建不含界面** —— 没有托盘图标，也没有设置窗口；配置入口是下面描述的
+  JSON 文件。
+
+## 配置
+
+首次运行会在 `%APPDATA%\enable-touchpad\config.json` 写入默认值：
+
+```json
+{
+  "hold_delay_ms": 200,
+  "left_click_key": "KeyQ",
+  "middle_click_key": "KeyW",
+  "right_click_key": "KeyE"
+}
+```
+
+- `hold_delay_ms` 是点按/按住的阈值，单位为毫秒（50–1000）。
+- 三个键字段接受 W3C `KeyboardEvent.code` 名称，也接受旧配置的短名。它们必须
+  是合法且互不相同的按键；`CapsLock` 保留为层触发键。
+- 缺少的字段使用默认值。非法文件会记录日志并在内存中回退到默认值，文件本身
+  保持不变。
+- 旧的 `feature_enabled` 与 `capslock_key` 字段会被忽略。修改后需重启后端。
 
 ## 环境要求与限制
 
 - Windows 11 与精确式触摸板；通常需要以管理员身份运行，才能安装低级键盘钩子。
+- 必须能够查询触摸板状态。查询不可用时，后端会记录原因并让看门狗停用，而不是
+  盲目切换。
 - 工具依赖系统/驱动绑定到 Ctrl+Win+F24 软开关的行为，本身不会禁用或卸载设备。
-- 机器上没有该软开关时，后端会记录原因，看门狗保持静默。
 - Linux 与 macOS 产物只是模板跨平台流水线的占位程序，不是可用后端。
 
 ## 快速开始
@@ -51,8 +75,9 @@ just setup   # (或手动：git config core.hooksPath githooks)
 cargo run
 ```
 
-在 Windows 上以管理员身份启动。按住 `CapsLock`（默认层键）启用触摸板，松开
-后再次软关闭。`enable-touchpad --version` 打印版本；日志位于
+在 Windows 上以管理员身份启动。快速点按 `CapsLock` 切换 Caps Lock；按住达到
+`hold_delay_ms` 后进入层，松开恢复正常行为。层外触摸板保持关闭。
+`enable-touchpad --version` 打印版本；日志位于
 `%APPDATA%\enable-touchpad\enable-touchpad.log`。
 
 ## 文档
@@ -77,10 +102,11 @@ cargo run
 
 使用 stable 工具链上的 Rust 2024 edition（`rust-toolchain.toml` 声明
 `channel = "stable"`）。本地开发通过 `git config core.hooksPath githooks`
-（或 `just setup`）启用 hook，完整检查链用 `just check`。基础设施沿用
-rust-agents-template：共享的 CI composite action、五目标发布矩阵、先创建
-draft 再发布的流程（含 SBOM 与 attestation）、GHCR 镜像，以及 `just verify` /
-`just deps` / `just build-release` / `just image` 配方。
+（或 `just setup`）启用 hook，完整检查链用 `just check`。后端是库
+（`src/lib.rs`）加一个薄的无界面二进制；平台相关模块通过 `cfg` 在编译期选择。
+基础设施沿用 rust-agents-template：共享的 CI composite action、五目标发布
+矩阵、先创建 draft 再发布的流程（含 SBOM 与 attestation）、GHCR 镜像，以及
+`just verify` / `just deps` / `just build-release` / `just image` 配方。
 
 ## 许可
 

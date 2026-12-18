@@ -4,13 +4,23 @@
 
 | 路径 | 用途 |
 |------|------|
-| `src/main.rs` | 无界面后端入口：版本参数、加载配置、启动引擎、看门狗、重复过滤与生命周期 |
-| `src/config_store.rs` | `config.json` 持久化：加载、首次运行写入默认文件、原子保存 |
+| `src/lib.rs` | 后端库：模块导出与无界面 Windows `run()` 组合根 |
+| `src/main.rs` | 二进制入口：`--version` 与非 Windows 占位输出 |
+| `src/config.rs` | `AppConfig` 模型、默认值、校验、`config.json` 读写 |
+| `src/error.rs` | 共享的 `BackendError` 类型 |
+| `src/keys.rs` | 可绑定键白名单、W3C/旧短名解析与 Windows VK 映射 |
+| `src/generator.rs` | kanata 配置生成器：`tap-hold-press` 的 CapsLock、鼠标层与配置键 |
+| `src/paths.rs` | 跨平台用户数据目录解析 |
 | `src/logging.rs` | 文件日志初始化，数据目录不可用时回退到可执行文件目录 |
-| `src/watchdog.rs` | 精确式触摸板状态看门狗与确定性软开关纠正 |
-| `etp-core/` | 跨平台领域层：配置模型、键位白名单、kanata 配置生成器（在 Linux 上单测） |
-| `etp-platform/` | 唯一的多平台适配层：`Platform` trait + Windows 适配器（内嵌 kanata 引擎、触摸板状态）与非 Windows 兜底 |
-| `etp-ffi/` | 仅 Windows 的 FFI 叶子 crate：触摸板状态查询、Ctrl+Win+F24 组合键注入、自动重复过滤、命名互斥体单实例保护 |
+| `src/instance.rs` | 基于操作系统文件锁的单实例保护 |
+| `src/engine/mod.rs` | 引擎边界、编译期平台选择与 `LayerEvent` |
+| `src/engine/windows.rs` | 内嵌 kanata、回环层监听与延迟安装的自动重复过滤 |
+| `src/engine/unsupported.rs` | 非 Windows 引擎占位 |
+| `src/touchpad/mod.rs` | 唯一平台切口：`Touchpad` trait、`SyncOutcome`、编译期 `current()` |
+| `src/touchpad/windows.rs` | Windows 11 精确式触摸板状态查询与 Ctrl+Win+F24 组合键控制 |
+| `src/touchpad/unsupported.rs` | 非 Windows 触摸板占位 |
+| `src/watchdog.rs` | 目标状态策略：层开/关、settle 守卫、失败退避 |
+| `etp-ffi/` | 仅 Windows 的 FFI 叶子 crate：触摸板状态查询、组合键注入、自动重复过滤 |
 | `assets/` | 保留的图标/logo 资产：多尺寸 `icon.ico`（exe 资源）、留给未来前端的 `icon_16.png` / `icon_32.png`、`src/` 原始设计图与 `make_icons.py` 再生成脚本 |
 | `build.rs` | 把 `assets/icon.ico` 作为 exe 图标资源嵌入（宿主没有 Win32 资源编译器时降级为告警） |
 | `tests/cli.rs` | 二进制 `--version` 输出的 smoke test |

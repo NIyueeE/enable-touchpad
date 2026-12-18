@@ -1,23 +1,23 @@
 //! Minimal Win32 FFI surface for enable-touchpad: the precision-touchpad
-//! state query, the soft-toggle chord injection, the auto-repeat filter and
-//! the single-instance guard.
+//! state query, the soft-toggle chord injection and the auto-repeat filter.
 #![cfg(windows)]
 //!
-//! This lives in its own tiny crate because the root crate sets the crate
-//! lint `unsafe_code = "forbid"`, which cannot be relaxed per-module
+//! This lives in its own crate because the root crate sets the crate lint
+//! `unsafe_code = "forbid"`, which cannot be relaxed per-module
 //! (rustc E0453). Every `unsafe` use in this crate carries its own safety
 //! argument.
 //!
-//! Source of truth for the constant and the struct layout: the Windows SDK
-//! header `WinUser.h`, which guards both behind
-//! `NTDDI_VERSION >= NTDDI_WIN11_GE`. The API therefore does not exist on
-//! Windows 10 or on machines without a precision touchpad; callers must treat
-//! [`TouchpadStateError`] as "state unknown" and never guess.
+//! The touchpad state API is the Windows 11 `TOUCHPAD_PARAMETERS_V1` struct
+//! from `WinUser.h`. Callers treat [`TouchpadStateError`] as "state control
+//! unavailable" and never guess.
+
+use std::os::raw::c_void;
+use windows_sys::Win32::UI::WindowsAndMessaging::SystemParametersInfoW;
 
 /// `SystemParametersInfoW` action code `SPI_GETTOUCHPADPARAMETERS`.
 ///
 /// Declared in `WinUser.h` as `0x00AE`; redeclared here because the
-/// windows-rs metadata does not generate this constant.
+/// windows-sys metadata does not generate this constant.
 const SPI_GETTOUCHPADPARAMETERS: u32 = 0x00AE;
 
 /// Struct version requested from the OS (`TOUCHPAD_PARAMETERS_VERSION_1`).
@@ -63,44 +63,32 @@ const _: () = assert!(
 /// Why the touchpad state could not be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TouchpadStateError {
-    /// The OS rejected the query: pre-Windows 11, or no precision touchpad
-    /// stack is present.
+    /// The OS rejected the query: the build or the touchpad stack does not
+    /// expose the Windows 11 precision-touchpad parameters.
     SpiUnavailable,
     /// The machine reports no precision touchpad (`touchpadPresent` is 0),
     /// so "enabled" would be meaningless.
     NoTouchpad,
 }
 
-/// Direct Ctrl+Win+F24 chord injection (mirrors kanata's proven SendInput
-/// output path; bypasses the unproven ActOnFakeKey TCP command).
+/// Direct Ctrl+Win+F24 chord injection (the documented Precision Touchpad
+/// driver soft toggle).
 pub mod chord;
 
-/// Auto-repeat filter for the mouse layer keys (second LL hook, junior to
+/// Auto-repeat filter for the mouse-layer keys (second LL hook, junior to
 /// kanata's).
 pub mod repeat_filter;
 
-/// Named-mutex single-instance guard (the TCP-port sentinel was bypassable
-/// on Windows).
-pub mod instance_lock;
-
-// This crate is the designated unsafe boundary of enable-touchpad (the main
-// crate forbids `unsafe_code` and cannot relax it locally); each use below is
-// a deliberate, documented Win32 call.
-#[allow(unsafe_code)]
-#[link(name = "user32")]
-unsafe extern "system" {
-    fn SystemParametersInfoW(
-        action: u32,
-        uiparam: u32,
-        pvparam: *mut std::os::raw::c_void,
-        fwinini: u32,
-    ) -> i32;
-}
-
-/// Reads whether the precision touchpad is currently enabled.
+/// Read whether the precision touchpad is currently enabled.
 ///
-/// This is the same OS state the Settings app and the system's
-/// Ctrl+Win+F24 soft toggle act on — no device is touched.
+/// This is the same OS state the Settings app and the documented
+/// Ctrl+Win+F24 driver hotkey act on — no device is touched.
+///
+/// # Errors
+///
+/// Returns [`TouchpadStateError::NoTouchpad`] when no precision touchpad is
+/// present and [`TouchpadStateError::SpiUnavailable`] when the OS rejects the
+/// query.
 #[allow(unsafe_code)]
 pub fn touchpad_enabled() -> Result<bool, TouchpadStateError> {
     let mut params = TouchpadParametersV1 {
@@ -118,13 +106,13 @@ pub fn touchpad_enabled() -> Result<bool, TouchpadStateError> {
     };
     let size = u32::try_from(size_of::<TouchpadParametersV1>()).unwrap_or_default();
     // SAFETY: `params` is a fully initialised 44-byte struct and the API only
-    // writes into it (the pointer is exclusively for the OUT value). On
-    // failure the API leaves the struct untouched and returns 0.
+    // writes into it. On failure the API leaves the struct untouched and
+    // returns 0.
     let ok = unsafe {
         SystemParametersInfoW(
             SPI_GETTOUCHPADPARAMETERS,
             size,
-            std::ptr::from_mut(&mut params).cast::<std::os::raw::c_void>(),
+            std::ptr::from_mut(&mut params).cast::<c_void>(),
             0,
         )
     };
