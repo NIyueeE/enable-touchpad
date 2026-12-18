@@ -21,6 +21,8 @@ pub struct BackendStatus {
     pub feature_enabled: bool,
     /// Whether the precision-touchpad state query is usable.
     pub touchpad_available: bool,
+    /// Whether the mouse layer is currently held.
+    pub layer_active: bool,
 }
 
 /// Mutable state guarded by the backend's operation lock.
@@ -215,6 +217,7 @@ impl Backend {
         BackendStatus {
             feature_enabled: config.feature_enabled,
             touchpad_available: self.watchdog.touchpad_available(),
+            layer_active: self.watchdog.layer_active(),
         }
     }
 

@@ -6,7 +6,7 @@
 |------|------|
 | `src/lib.rs` | 后端库导出与运行时 API(`Backend`、`BackendStatus`) |
 | `src/backend.rs` | 组合根:实例锁、配置、引擎、看门狗、设置/启用事务与关闭 |
-| `src/config.rs` | `AppConfig`(含 `feature_enabled`)、`Settings`、校验与 `config.json` 读写 |
+| `src/config.rs` | `AppConfig`(含 `feature_enabled`)、`Settings`、校验、规范键名与 `config.json` 首次创建/读写 |
 | `src/error.rs` | 共享的 `BackendError` 类型 |
 | `src/keys.rs` | 可绑定键白名单、W3C/旧短名解析与 Windows VK 映射 |
 | `src/generator.rs` | kanata 生成器:点按/按住 CapsLock、鼠标层,以及禁用时的直通配置 |
@@ -30,7 +30,7 @@
 | `app/tests/cli.rs` | 产品二进制的 `--version` smoke test |
 | `app/ui/` | Svelte 5 + TypeScript + Vite 设置前端、Vitest 测试、ESLint/Prettier 配置 |
 | `app/ui/pnpm-lock.yaml` | 锁定的前端依赖图 |
-| `assets/` | 应用图标与 logo 资产;Tauri 资源与托盘/窗口图标使用它们 |
+| `assets/` | 应用图标与 logo 资产;包含启用空闲、暂停与鼠标层托盘图标的变体 |
 | `tests/check-docs.sh` | 自检:文档镜像破坏时必须失败 |
 | `Cargo.toml` | workspace、共享 `[workspace.package]`、workspace lint、release profile 与后端包 |
 | `Cargo.lock` | 入库提交(二进制项目惯例) |

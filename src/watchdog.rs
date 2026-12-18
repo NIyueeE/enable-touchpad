@@ -129,6 +129,12 @@ impl<T: Touchpad> Watchdog<T> {
         !self.unavailable.load(Ordering::Relaxed)
     }
 
+    /// Whether the mouse layer is currently held.
+    #[must_use]
+    pub fn layer_active(&self) -> bool {
+        self.layer_active.load(Ordering::Relaxed)
+    }
+
     /// Run the watchdog on the current thread.
     ///
     /// Layer events arrive immediately; the periodic tick keeps the touchpad
@@ -316,7 +322,9 @@ mod tests {
         let (watchdog, calls) = mock(SyncOutcome::InSync);
         watchdog.enforce_now();
         watchdog.set_layer_active(true);
+        assert!(watchdog.layer_active());
         watchdog.set_layer_active(false);
+        assert!(!watchdog.layer_active());
         let Ok(calls) = calls.lock() else {
             panic!("mock call log poisoned");
         };

@@ -12,8 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Tauri 2 tray app** — a separate product crate with exactly three tray
   items: Enable, Settings, and Quit. Left-clicking the tray icon opens the
   settings window; a second launch focuses the running window. The persisted
-  Enable switch controls the whole feature; the tray icon dims while paused.
-  Quit safely releases the touchpad and stops the watchdog.
+  Enable switch controls the whole feature; the tray icon distinguishes paused,
+  enabled/idle and mouse-layer-active states. Quit safely releases the touchpad
+  and stops the watchdog.
 - **Redesigned settings window** — Svelte 5, TypeScript and Vite with no UI
   component library: hold-delay stepper and range gauge, press-to-capture key
   bindings, inline validation, live save, keyboard-accessible controls, and
@@ -27,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Managed watchdog state** — the master switch restores a managed/unmanaged
   policy, with a bounded, settle-aware final off check so disabling while the
   layer is held cannot strand the touchpad on.
+- **Live tray and layer state** — `BackendStatus` exposes whether the mouse
+  layer is being held. The app polls it for the three tray icon states and
+  tooltips, and pushes changed state to the settings window; its status pill
+  shows paused, unavailable, active and layer-active states.
 - **Strict frontend gates** — Node/pnpm setup action, TypeScript strictness
   (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`),
   ESLint `strictTypeChecked` + `eslint-plugin-svelte`, `svelte-check`,

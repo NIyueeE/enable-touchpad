@@ -22,11 +22,13 @@ export interface Limits {
 export interface Status {
     featureEnabled: boolean;
     touchpadAvailable: boolean;
+    layerActive: boolean;
 }
 
 export interface BackendSignal {
     featureEnabled: boolean;
     touchpadAvailable: boolean;
+    layerActive: boolean;
     error: string | null;
 }
 

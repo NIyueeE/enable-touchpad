@@ -46,20 +46,27 @@ guard, repeat filter, release pipeline) is supporting implementation.
   `settings`, `set_feature_enabled`, `apply_settings` and idempotent
   `shutdown` (also called from `Drop`). Settings writes are atomic and
   hot-applied. A failed save rolls the engine back best-effort. The root no
-  longer has a binary.
+  longer has a binary. `BackendStatus` carries `feature_enabled`,
+  `touchpad_available` and `layer_active`.
 - **Configuration** is `feature_enabled` (persisted, default true) plus
   `hold_delay_ms` (50–1000, default 200) and the three W3C/legacy key fields.
   `feature_enabled` came back with the tray switch; the old `capslock_key`
   field is still ignored. The old `config.json` compatibility behavior is
-  preserved. `Settings` deliberately excludes `feature_enabled` so a settings
-  save cannot overwrite the tray's switch.
+  preserved. Legacy short key names are canonicalised to W3C codes when loaded,
+  so old configs, defaults and captured keys use the same spelling. The file
+  is created with defaults on first run and its path is logged when loaded;
+  `load_or_init_at` has a test for that first-run write. `Settings`
+  deliberately excludes `feature_enabled` so a settings save cannot overwrite
+  the tray's switch.
 - **Engine**: Windows-only kanata embedding. It now chooses a fresh loopback
   control port per instance and waits for readiness; it no longer uses fixed
   port 5829. Reloads are sent as `{"Reload":{"wait":true,"timeout_ms":3000}}`
   and confirmed by reading through `ReloadResult` (including status/error and
-  timeout handling). Generated config writes are atomic. The disabled config
-  maps only `CapsLock` to itself. The repeat filter still installs lazily from
-  the layer monitor after kanata's hook.
+  timeout handling). The reload client sends kanata's `WakeUp` event after the
+  control acknowledgement so the idle processing loop performs the reload
+  instead of sleeping on its input channel. Generated config writes are atomic.
+  The disabled config maps only `CapsLock` to itself. The repeat filter still
+  installs lazily from the layer monitor after kanata's hook.
 - **Watchdog**: restored `managed` state. Enabling enforces off; disabling
   does a bounded, settle-aware final off check before unmanaging. The
   sync lock prevents a stale layer event from racing unmanage. The watchdog
@@ -68,13 +75,17 @@ guard, repeat filter, release pipeline) is supporting implementation.
   a separator before Quit. Left-clicking the tray icon opens settings.
   Second launch uses the Tauri single-instance plugin and focuses the window.
   Launch shows the settings window; closing hides it. The app uses an
-  English-only UI. The tray icon dims while paused; tooltips report backend
-  unavailable / paused / touchpad unavailable / active. A startup backend
-  failure still leaves a tray and shows the error window.
+  English-only UI. The tray icon has paused (slashed), enabled/idle and
+  mouse-layer-active (green) states; tooltips report backend unavailable /
+  paused / touchpad unavailable / mouse layer active / active. A 100 ms status
+  monitor updates the tray icon and tooltip and emits `backend-status` only
+  when the signal changes. A startup backend failure still leaves a tray and
+  shows the error window.
 - **Tauri commands**: `editor_state`, `save_settings`, `quit_app`. Backend
-  status is pushed to the window as the `backend-status` event. Capability
-  `app/capabilities/settings.json` only grants `core:event:default`; custom app
-  commands are not under an app ACL manifest.
+  status (including `layer_active`) is pushed to the window as the
+  `backend-status` event. Capability `app/capabilities/settings.json` only
+  grants `core:event:default`; custom app commands are not under an app ACL
+  manifest.
 - **Frontend**: `app/ui` uses Svelte 5 (runes), TypeScript 6.0.3, Vite 8,
   Vitest, ESLint 10 with `typescript-eslint` `strictTypeChecked` +
   `stylisticTypeChecked`, `eslint-plugin-svelte` recommended, `svelte-check`
@@ -89,7 +100,8 @@ guard, repeat filter, release pipeline) is supporting implementation.
   duplicate/unsupported-key errors, save applies live, pause/unavailable
   guidance in the footer, fatal error screen with Quit. Invalid delay text gets
   an error border with its message in the footer row. The window is
-  464×640 with no master switch by design.
+  464×640 with no master switch by design. Its status pill shows Paused,
+  Unavailable, Active or Layer active and follows tray toggles and holds live.
 - **Canvas/energy**: the previous Dioxus shell, cursor badge and main-thread
   door are gone. Tauri's built-in tray/menu APIs replace them; no custom tray
   abstraction. The settings window's close-to-tray behavior is Rust-side.
@@ -118,7 +130,8 @@ guard, repeat filter, release pipeline) is supporting implementation.
   `assets/**` is no longer docs-only because the app uses assets at build and
   runtime.
 - **Verification this session**: `just verify` passed (Linux, 2026-12-18;
-  9 frontend tests, 24 Rust tests, strict clippy and frontend check/build),
+  12 frontend tests, 24 backend tests plus the CLI smoke test, strict clippy and
+  frontend check/build),
   `just check` passed end to end (fast and heavy hooks),
   `just deps` passed (cargo audit reports only allowed warnings; cargo deny
   passes; pnpm audit clean), `just build-release` passed (Linux stub),
@@ -128,9 +141,12 @@ guard, repeat filter, release pipeline) is supporting implementation.
   symlinking `llvm-rc` (resource compiler is needed only for cross-check).
   The UI review pass was checked in the Vite preview for the active, paused,
   unavailable, backend-error, fatal, duplicate-key, boundary and invalid-delay
-  states. The dark-theme tokens were rendered by overriding the CSS variables
-  in that preview. A Windows test build still needs the visual check.
-  Real Windows runtime testing of the new tray/settings app is still pending.
+  states; the layer/status pass rechecked active, paused and layer-active at
+  the 464×640 window size and the layer pill fits without scrolling. The
+  dark-theme tokens were rendered by overriding the CSS variables in that
+  preview. A Windows test build still needs the visual check, and real Windows
+  runtime testing of the reload wakeup, tray Enable, config creation and tray
+  icon states is still pending.
 - **Release state**: `v0.1.0` is the released baseline. This work is under
   `## [Unreleased]`; no new tag was cut (agents never tag without an explicit
   human request).
@@ -175,9 +191,18 @@ guard, repeat filter, release pipeline) is supporting implementation.
   and removes a fixed-port attack surface. The old fixed 5829 internal channel
   is gone.
 - **Reload confirmation** is read from `ReloadResult` rather than treating
-  the first `Ok` as success. `Engine::start` waits for engine readiness.
+  the first `Ok` as success. `Engine::start` waits for engine readiness. The
+  client also sends a kanata `WakeUp` event after the acknowledgement because
+  the TCP server records the request without waking the processing loop.
 - **`feature_enabled` was re-added** after the user requested the tray switch;
   do not remove it again as an accident. `Settings` excludes it.
+- **Tray and layer feedback**: `BackendStatus` exposes `layer_active`; the app
+  polls status every 100 ms (well below tray-icon latency needs) and emits only
+  changes. The three images are generated by `assets/make_icons.py`: base
+  enabled/idle, slashed paused and green-tinted active layer.
+- **Key names are canonical in memory**: `keys::canonical_code` resolves old
+  aliases and `AppConfig::from_json` normalises accepted fields before the UI
+  sees them; the raw file keeps its old spelling until the next save.
 - **`assets/**` is not docs-only** because the icons now feed Tauri resources
   and the tray. Assets changes take the full chain.
 - **UI is English** to match the repository's primary language and the menu
@@ -191,8 +216,13 @@ guard, repeat filter, release pipeline) is supporting implementation.
 - **Real Windows verification** of the new tray/settings window is pending:
   Tauri compile/link on the Windows runner, tray clicks, persisted Enable,
   close-to-tray, clean Quit, key capture, event updates, and the hidden-console
-  workaround (launch from Explorer, PowerShell and cmd). The UI was checked
-  via the Vite preview, not inside WebView2.
+  workaround (launch from Explorer, PowerShell and cmd). Specifically recheck
+  that a setting save and a tray Enable toggle complete instead of timing out,
+  that `%APPDATA%\enable-touchpad\config.json` is created on a first run, that
+  a legacy `e` binding displays as `E`, that the status pill follows Enable and
+  layer state, and that the tray shows the paused, enabled/idle and green
+  layer-active icons. The UI was checked via the Vite preview, not inside
+  WebView2.
 - **No full engine stop**: `Backend::shutdown` turns the touchpad off and stops
   the watchdog, but kanata's hook threads live until process exit. The Tauri
   Quit path exits immediately after shutdown. If library users need to stay
@@ -228,11 +258,12 @@ These notes come from the settings UI review on 2026-12-18, including the
 Windows WebView2 feedback about the footer labels. Recheck them after any UI
 change.
 
-- The window is 464×640 CSS pixels. Active, paused and
+- The window is 464×640 CSS pixels. Active, paused, layer-active and
   touchpad-unavailable layouts fit without scrolling; a backend-error banner
   can make the content scroll. Status guidance belongs in the header pill and
   footer note. A full-width notice above the sections pushes the content down
-  and makes the right margin jump when a scrollbar appears.
+  and makes the right margin jump when a scrollbar appears. The `Layer active`
+  pill is about 113px wide and still fits beside the identity block.
 - Validation errors render in the footer message row instead of below the
   gauge. That row already reserves the button height, so an error does not
   change the content height or start a scrollbar. The input gets an error
@@ -249,11 +280,11 @@ change.
 - Use a Windows test build for the final visual check. The Vite preview covers
   layout and state transitions, but it missed the button alignment bug. The
   preview supports `?preview=paused`, `?preview=unavailable`, `?preview=error`
-  and `?preview=fatal`.
-- Exercise the active, paused, unavailable, error, fatal, key-capture,
-  duplicate-key, invalid-delay and saving states. At the 50 and 1000 ms bounds
-  the matching stepper is disabled. Escape cancels capture. The delay field is
-  reachable by keyboard and its whole label focuses the input.
+  `?preview=layer` and `?preview=fatal`.
+- Exercise the active, paused, layer-active, unavailable, error, fatal,
+  key-capture, duplicate-key, invalid-delay and saving states. At the 50 and
+  1000 ms bounds the matching stepper is disabled. Escape cancels capture. The
+  delay field is reachable by keyboard and its whole label focuses the input.
 - Custom buttons and inputs set `appearance: none`, so later edits should not
   depend on native control metrics. Inputs and error messages keep
   `user-select: text` although the page disables selection.
@@ -275,6 +306,18 @@ change.
 - `cargo test --workspace` on Windows compiles the Tauri app; on Linux/macOS it
   compiles the app stub. A Linux full-check pass does not validate the Tauri
   Rust code. Use the Windows-target clippy check or the Windows CI job.
+- Kanata's TCP `Reload` command only sets `live_reload_requested`; while idle,
+  the processing loop blocks on its input channel. After the server's `Ok`
+  acknowledgement, send `KeyEvent { code: OsCode::KEY_RESERVED, value:
+  KeyValue::WakeUp }` through `TcpServer::wakeup_channel`, or waiting for
+  `ReloadResult` times out. This was the cause of failed settings saves and
+  tray Enable toggles.
+- The tray PNGs are generated by `assets/make_icons.py` with Pillow. Rebuild
+  `icon_32.png`, `icon_off_32.png` and `icon_layer_32.png` together when the
+  source artwork changes, and keep the README/docs asset notes in sync.
+- Legacy single-letter key aliases in an existing `config.json` are normalised
+  in memory when loaded; the same file can still show the old spelling until a
+  settings save rewrites it.
 - `pnpm/action-setup` is pinned to a dereferenced commit SHA; update action
   pins together with their comments.
 - The settings window's close button hides it; only tray Quit (or the fatal

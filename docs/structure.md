@@ -6,7 +6,7 @@
 |------|---------|
 | `src/lib.rs` | backend library exports and runtime API (`Backend`, `BackendStatus`) |
 | `src/backend.rs` | composition root: instance lock, config, engine, watchdog, settings/enable transactions, shutdown |
-| `src/config.rs` | `AppConfig` (including `feature_enabled`), `Settings`, validation, `config.json` load/save |
+| `src/config.rs` | `AppConfig` (including `feature_enabled`), `Settings`, validation, canonical key names and `config.json` first-run creation/load/save |
 | `src/error.rs` | shared `BackendError` type |
 | `src/keys.rs` | bindable-key allowlist, W3C/legacy name resolution and Windows VK mapping |
 | `src/generator.rs` | kanata generator: tap/hold CapsLock, mouse layer, and the disabled pass-through config |
@@ -30,7 +30,7 @@
 | `app/tests/cli.rs` | `--version` smoke test for the product binary |
 | `app/ui/` | Svelte 5 + TypeScript + Vite settings frontend, Vitest tests, ESLint/Prettier config |
 | `app/ui/pnpm-lock.yaml` | locked frontend dependency graph |
-| `assets/` | app icon and logo assets; the Tauri resource and tray/window icons use them |
+| `assets/` | app icon and logo assets; includes the enabled/idle, paused and mouse-layer tray icon variants |
 | `tests/check-docs.sh` | self-test: a broken docs mirror must fail |
 | `Cargo.toml` | workspace, shared `[workspace.package]`, workspace lints, release profile and backend package |
 | `Cargo.lock` | committed (binary convention) |

@@ -32,10 +32,12 @@ still toggles Caps Lock.
 - **Persistent tray master switch** — the tray menu has exactly three items:
   **Enable**, **Settings…**, and **Quit**. Disabling persists across restarts;
   `CapsLock` returns to Windows behaviour and the touchpad is left to the
-  system. The tray icon dims while paused.
+  system. The tray icon has distinct paused, enabled/idle and
+  mouse-layer-active states, and its tooltip reports the same state.
 - **Settings that apply live** — the settings window edits the hold delay and
   the three key bindings. Saving writes `config.json` atomically and reloads
-  the input engine without restarting. Closing the window hides it to the tray.
+  the input engine without restarting. The status pill follows the tray Enable
+  switch and mouse-layer activity live. Closing the window hides it to the tray.
 - **Safe shutdown** — quitting turns the touchpad off and stops the watchdog,
   even if the layer is held. A second launch focuses the existing window.
 
@@ -45,7 +47,8 @@ The settings window uses Tauri 2, Svelte 5, TypeScript, Vite, and no UI componen
 library. Svelte fits the size of this UI: stateful but small, with a compact
 compiled bundle and first-class TypeScript checking through `svelte-check`.
 The window follows the system light/dark theme, captures keys by pressing them,
-and reports validation, paused, unavailable, and fatal backend states.
+and reports validation, paused, unavailable, and fatal backend states. Its
+status pill distinguishes enabled idle from a held mouse layer.
 
 The UI is intentionally English and technical: a hold delay in milliseconds, a
 gauge showing where it sits in the 50–1000 ms range, and three keycaps. It
@@ -53,7 +56,8 @@ contains no master switch; the tray owns that state.
 
 ## Configuration
 
-`config.json` lives in `%APPDATA%\enable-touchpad\`:
+`config.json` lives in `%APPDATA%\enable-touchpad\` and is created with these
+defaults on first run:
 
 ```json
 {
@@ -70,7 +74,8 @@ contains no master switch; the tray owns that state.
 - `hold_delay_ms` is the tap/hold threshold in milliseconds (50–1000).
 - The key fields accept W3C `KeyboardEvent.code` names (e.g. `KeyQ`, `Digit7`,
   `F24`) or the legacy short names. They must be valid, distinct keys;
-  `CapsLock` is reserved.
+  `CapsLock` is reserved. Loaded legacy aliases are normalised to their
+  canonical W3C codes, so the UI and later saves use one spelling.
 - Missing fields take their defaults. Invalid files are logged and replaced in
   memory by defaults, leaving the file untouched. The old `capslock_key` field
   is still ignored.

@@ -18,6 +18,7 @@
         parseDelay,
         settingsFromDraft,
     } from "./lib/settings";
+    import { footerNoteFor, statusKindFor, statusLabelFor } from "./lib/status";
     import type {
         BackendSignal,
         BindingSlot,
@@ -39,6 +40,7 @@
     let status = $state<Status>({
         featureEnabled: true,
         touchpadAvailable: true,
+        layerActive: false,
     });
     let backendError = $state<string | null>(null);
     let capturing = $state<BindingSlot | null>(null);
@@ -77,7 +79,7 @@
     );
     const delayPercent = $derived(percentOfRange(delay.value, limits));
     const statusKind = $derived(statusKindFor(status));
-    const statusText = $derived(statusLabelFor(statusKind));
+    const statusText = $derived(statusLabelFor(status));
 
     onMount(() => {
         let disposed = false;
@@ -140,6 +142,7 @@
         status = {
             featureEnabled: signal.featureEnabled,
             touchpadAvailable: signal.touchpadAvailable,
+            layerActive: signal.layerActive,
         };
         backendError = signal.error;
     }
@@ -264,36 +267,6 @@
             return 0;
         }
         return clampPercent(((value - bounds.minHoldDelayMs) / span) * 100);
-    }
-
-    function statusKindFor(value: Status): "active" | "paused" | "unavailable" {
-        if (!value.featureEnabled) {
-            return "paused";
-        }
-        if (!value.touchpadAvailable) {
-            return "unavailable";
-        }
-        return "active";
-    }
-
-    function statusLabelFor(kind: "active" | "paused" | "unavailable"): string {
-        if (kind === "active") {
-            return "Active";
-        }
-        if (kind === "paused") {
-            return "Paused";
-        }
-        return "Unavailable";
-    }
-
-    function footerNoteFor(value: Status): string {
-        if (!value.featureEnabled) {
-            return "Paused in the tray. Enable it there to use the mouse layer.";
-        }
-        if (!value.touchpadAvailable) {
-            return "Touchpad control is unavailable. Check the log file for details.";
-        }
-        return "Closing this window keeps enable-touchpad in the tray.";
     }
 
     function errorText(error: unknown): string {

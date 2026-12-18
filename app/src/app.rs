@@ -10,6 +10,7 @@ use enable_touchpad_backend::{Backend, BackendStatus};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -25,10 +26,14 @@ const EVENT_BACKEND_STATUS: &str = "backend-status";
 const MENU_ENABLE: &str = "enable";
 const MENU_SETTINGS: &str = "settings";
 const MENU_QUIT: &str = "quit";
-/// Embedded tray bitmap.
-const TRAY_ICON_PNG: &[u8] = include_bytes!("../../assets/icon_32.png");
-/// Channel value for the dimmed (feature-off) tray icon.
-const DIM_PERCENT: u8 = 38;
+/// Enabled and idle tray bitmap.
+const TRAY_ICON_ON_PNG: &[u8] = include_bytes!("../../assets/icon_32.png");
+/// Disabled (paused) tray bitmap.
+const TRAY_ICON_OFF_PNG: &[u8] = include_bytes!("../../assets/icon_off_32.png");
+/// Held mouse-layer tray bitmap.
+const TRAY_ICON_LAYER_PNG: &[u8] = include_bytes!("../../assets/icon_layer_32.png");
+/// How often the tray polls for layer or watchdog changes.
+const STATUS_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Running Tauri application.
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -67,10 +72,13 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         tray: Mutex::new(None),
         log_path,
         exiting: AtomicBool::new(false),
+        toggling: AtomicBool::new(false),
+        published: Mutex::new(None),
     });
 
     setup_tray(app)?;
     show_settings(app.handle());
+    spawn_status_monitor(app.handle().clone());
     Ok(())
 }
 
@@ -93,11 +101,7 @@ fn setup_tray(app: &App) -> tauri::Result<()> {
     let quit = MenuItem::with_id(app, MENU_QUIT, "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&enable, &settings, &separator, &quit])?;
 
-    let initial_icon = if signal.feature_enabled {
-        icons.on.clone()
-    } else {
-        icons.off.clone()
-    };
+    let initial_icon = icons.for_signal(&signal);
     let tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(initial_icon)
         .menu(&menu)
@@ -145,6 +149,9 @@ fn toggle_feature(app: &AppHandle) {
     let Some(backend) = state.backend.clone() else {
         return;
     };
+    if state.toggling.swap(true, Ordering::AcqRel) {
+        return;
+    }
     let target = !backend.status().feature_enabled;
     let handles = state.tray_handles();
 
@@ -172,9 +179,8 @@ fn toggle_feature(app: &AppHandle) {
                     state.set_last_error(Some(message));
                 }
             }
-            let signal = state.current_signal();
-            update_tray(&state, &signal, state.backend.is_some());
-            let _ = app_handle.emit(EVENT_BACKEND_STATUS, signal);
+            state.toggling.store(false, Ordering::Release);
+            publish_state(&app_handle, &state, true);
             if failed {
                 show_settings(&app_handle);
             }
@@ -182,8 +188,8 @@ fn toggle_feature(app: &AppHandle) {
 
     if let Err(error) = spawn {
         log::error!("could not start the tray toggle worker: {error}");
-        let signal = state.current_signal();
-        update_tray(&state, &signal, state.backend.is_some());
+        state.toggling.store(false, Ordering::Release);
+        publish_state(app, &state, true);
     }
 }
 
@@ -252,14 +258,11 @@ fn update_tray(state: &AppState, signal: &BackendSignal, backend_available: bool
     if let Err(error) = handles.enable.set_checked(signal.feature_enabled) {
         log::warn!("could not update the Enable menu item: {error}");
     }
-    if let Err(error) = handles.enable.set_enabled(backend_available) {
+    let enable_available = backend_available && !state.toggling.load(Ordering::Acquire);
+    if let Err(error) = handles.enable.set_enabled(enable_available) {
         log::warn!("could not update the Enable menu item availability: {error}");
     }
-    let icon = if signal.feature_enabled {
-        handles.icons.on.clone()
-    } else {
-        handles.icons.off.clone()
-    };
+    let icon = handles.icons.for_signal(signal);
     if let Err(error) = handles.tray.set_icon(Some(icon)) {
         log::warn!("could not update the tray icon: {error}");
     }
@@ -278,27 +281,57 @@ fn tooltip(signal: &BackendSignal, backend_available: bool) -> String {
         "enable-touchpad — paused".to_string()
     } else if !signal.touchpad_available {
         "enable-touchpad — touchpad unavailable".to_string()
+    } else if signal.layer_active {
+        "enable-touchpad — mouse layer active".to_string()
     } else {
         "enable-touchpad — active".to_string()
     }
 }
 
 fn load_icons() -> tauri::Result<TrayIcons> {
-    let on = Image::from_bytes(TRAY_ICON_PNG)?;
-    let mut dimmed = on.rgba().to_vec();
-    for pixel in dimmed.as_chunks_mut::<4>().0 {
-        let red = u8::try_from(u16::from(pixel[0]) * u16::from(DIM_PERCENT) / 100_u16)
-            .unwrap_or(pixel[0]);
-        let green = u8::try_from(u16::from(pixel[1]) * u16::from(DIM_PERCENT) / 100_u16)
-            .unwrap_or(pixel[1]);
-        let blue = u8::try_from(u16::from(pixel[2]) * u16::from(DIM_PERCENT) / 100_u16)
-            .unwrap_or(pixel[2]);
-        pixel[0] = red;
-        pixel[1] = green;
-        pixel[2] = blue;
+    Ok(TrayIcons {
+        on: Image::from_bytes(TRAY_ICON_ON_PNG)?,
+        off: Image::from_bytes(TRAY_ICON_OFF_PNG)?,
+        layer: Image::from_bytes(TRAY_ICON_LAYER_PNG)?,
+    })
+}
+
+fn publish_state(app: &AppHandle, state: &AppState, force: bool) {
+    let signal = state.current_signal();
+    if force {
+        *lock(&state.published) = Some(signal.clone());
+    } else {
+        let mut published = lock(&state.published);
+        if published.as_ref() == Some(&signal) {
+            return;
+        }
+        *published = Some(signal.clone());
     }
-    let off = Image::new_owned(dimmed, on.width(), on.height());
-    Ok(TrayIcons { on, off })
+
+    update_tray(state, &signal, state.backend.is_some());
+    if let Err(error) = app.emit(EVENT_BACKEND_STATUS, signal) {
+        log::warn!("could not emit backend status: {error}");
+    }
+}
+
+fn spawn_status_monitor(app: AppHandle) {
+    let spawn = std::thread::Builder::new()
+        .name("etp-status".to_string())
+        .spawn(move || {
+            loop {
+                {
+                    let state = app.state::<AppState>();
+                    if state.exiting.load(Ordering::Acquire) {
+                        break;
+                    }
+                    publish_state(&app, &state, false);
+                }
+                std::thread::sleep(STATUS_POLL_INTERVAL);
+            }
+        });
+    if let Err(error) = spawn {
+        log::error!("could not start the backend status monitor: {error}");
+    }
 }
 
 #[tauri::command]
@@ -334,6 +367,19 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 struct TrayIcons {
     on: Image<'static>,
     off: Image<'static>,
+    layer: Image<'static>,
+}
+
+impl TrayIcons {
+    fn for_signal(&self, signal: &BackendSignal) -> Image<'static> {
+        if !signal.feature_enabled {
+            self.off.clone()
+        } else if signal.layer_active {
+            self.layer.clone()
+        } else {
+            self.on.clone()
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -350,6 +396,8 @@ struct AppState {
     tray: Mutex<Option<TrayHandles>>,
     log_path: Option<String>,
     exiting: AtomicBool,
+    toggling: AtomicBool,
+    published: Mutex<Option<BackendSignal>>,
 }
 
 impl AppState {
@@ -370,6 +418,7 @@ impl AppState {
             return BackendSignal {
                 feature_enabled: false,
                 touchpad_available: false,
+                layer_active: false,
                 error: self.startup_error.clone(),
             };
         };
@@ -408,11 +457,12 @@ impl AppState {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct BackendSignal {
     feature_enabled: bool,
     touchpad_available: bool,
+    layer_active: bool,
     error: Option<String>,
 }
 
@@ -421,6 +471,7 @@ impl BackendSignal {
         Self {
             feature_enabled: status.feature_enabled,
             touchpad_available: status.touchpad_available,
+            layer_active: status.layer_active,
             error,
         }
     }
@@ -438,6 +489,7 @@ struct LimitsDto {
 struct StatusDto {
     feature_enabled: bool,
     touchpad_available: bool,
+    layer_active: bool,
 }
 
 impl StatusDto {
@@ -445,6 +497,7 @@ impl StatusDto {
         Self {
             feature_enabled: status.feature_enabled,
             touchpad_available: status.touchpad_available,
+            layer_active: status.layer_active,
         }
     }
 }
@@ -487,4 +540,55 @@ struct EditorStateDto {
     status: StatusDto,
     error: Option<String>,
     log_path: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BackendSignal, BackendStatus, StatusDto, tooltip};
+
+    fn signal(
+        feature_enabled: bool,
+        touchpad_available: bool,
+        layer_active: bool,
+    ) -> BackendSignal {
+        BackendSignal::from_status(
+            BackendStatus {
+                feature_enabled,
+                touchpad_available,
+                layer_active,
+            },
+            None,
+        )
+    }
+
+    #[test]
+    fn status_dto_and_signal_carry_the_layer_state() {
+        let status = BackendStatus {
+            feature_enabled: true,
+            touchpad_available: true,
+            layer_active: true,
+        };
+        assert!(BackendSignal::from_status(status, None).layer_active);
+        assert!(StatusDto::from_status(status).layer_active);
+    }
+
+    #[test]
+    fn tooltip_reports_layer_activity_and_warnings() {
+        assert_eq!(
+            tooltip(&signal(true, true, true), true),
+            "enable-touchpad — mouse layer active"
+        );
+        assert_eq!(
+            tooltip(&signal(true, false, true), true),
+            "enable-touchpad — touchpad unavailable"
+        );
+        assert_eq!(
+            tooltip(&signal(false, true, false), true),
+            "enable-touchpad — paused"
+        );
+        assert_eq!(
+            tooltip(&signal(true, true, false), false),
+            "enable-touchpad — backend unavailable"
+        );
+    }
 }

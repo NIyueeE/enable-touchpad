@@ -63,6 +63,7 @@ let state: EditorState = {
     status: {
         featureEnabled: true,
         touchpadAvailable: true,
+        layerActive: false,
     },
     error: null,
     logPath: "%APPDATA%\\enable-touchpad\\enable-touchpad.log",
@@ -72,6 +73,8 @@ if (previewMode === "paused") {
     state = { ...state, status: { ...state.status, featureEnabled: false } };
 } else if (previewMode === "unavailable") {
     state = { ...state, status: { ...state.status, touchpadAvailable: false } };
+} else if (previewMode === "layer") {
+    state = { ...state, status: { ...state.status, layerActive: true } };
 }
 
 export function loadPreviewState(): Promise<EditorState> {
