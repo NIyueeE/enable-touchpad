@@ -83,11 +83,13 @@ guard, repeat filter, release pipeline) is supporting implementation.
   not supported. No UI component library. `app/ui/src/lib/preview.ts` is a
   dev-only browser fallback for design work; production builds always invoke
   Tauri.
-- **Settings design**: hold-delay number field with ±10 ms stepper and a
-  range gauge (50–1000 ms), three click bindings captured by pressing a key,
-  Esc cancels, inline duplicate/unsupported-key errors, save applies live,
-  pause/unavailable guidance in the footer, fatal error screen with Quit. The
-  preview was checked at 464×640; no master switch in the window by design.
+- **Settings design**: a 76px centered hold-delay input with a baseline-aligned
+  `ms` unit, ±10 ms stepper disabled at the 50/1000 ms bounds and a range gauge,
+  three click bindings captured by pressing a key, Esc cancels, inline
+  duplicate/unsupported-key errors, save applies live, pause/unavailable
+  guidance in the footer, fatal error screen with Quit. Invalid delay text gets
+  an error border with its message in the footer row. The window is
+  464×640 with no master switch by design.
 - **Canvas/energy**: the previous Dioxus shell, cursor badge and main-thread
   door are gone. Tauri's built-in tray/menu APIs replace them; no custom tray
   abstraction. The settings window's close-to-tray behavior is Rust-side.
@@ -116,7 +118,7 @@ guard, repeat filter, release pipeline) is supporting implementation.
   `assets/**` is no longer docs-only because the app uses assets at build and
   runtime.
 - **Verification this session**: `just verify` passed (Linux, 2026-12-18;
-  8 frontend tests, 24 Rust tests, strict clippy and frontend check/build),
+  9 frontend tests, 24 Rust tests, strict clippy and frontend check/build),
   `just check` passed end to end (fast and heavy hooks),
   `just deps` passed (cargo audit reports only allowed warnings; cargo deny
   passes; pnpm audit clean), `just build-release` passed (Linux stub),
@@ -124,6 +126,10 @@ guard, repeat filter, release pipeline) is supporting implementation.
   docs-gate self-test passed. A Windows-target workspace clippy pass with
   `RUSTUP_HOME=/opt/rust/rustup` passed after installing `llvm-19` and
   symlinking `llvm-rc` (resource compiler is needed only for cross-check).
+  The UI review pass was checked in the Vite preview for the active, paused,
+  unavailable, backend-error, fatal, duplicate-key, boundary and invalid-delay
+  states. The dark-theme tokens were rendered by overriding the CSS variables
+  in that preview. A Windows test build still needs the visual check.
   Real Windows runtime testing of the new tray/settings app is still pending.
 - **Release state**: `v0.1.0` is the released baseline. This work is under
   `## [Unreleased]`; no new tag was cut (agents never tag without an explicit
@@ -216,6 +222,45 @@ guard, repeat filter, release pipeline) is supporting implementation.
   dependency graph but no blocking vulnerability; cargo deny passes. Revisit
   the ignored advisory list if any becomes a real vulnerability.
 
+## Settings window review notes
+
+These notes come from the settings UI review on 2026-12-18, including the
+Windows WebView2 feedback about the footer labels. Recheck them after any UI
+change.
+
+- The window is 464×640 CSS pixels. Active, paused and
+  touchpad-unavailable layouts fit without scrolling; a backend-error banner
+  can make the content scroll. Status guidance belongs in the header pill and
+  footer note. A full-width notice above the sections pushes the content down
+  and makes the right margin jump when a scrollbar appears.
+- Validation errors render in the footer message row instead of below the
+  gauge. That row already reserves the button height, so an error does not
+  change the content height or start a scrollbar. The input gets an error
+  border and points to the message with `aria-describedby`.
+- Keep the delay value and its unit as one centered group. The input is 76px
+  wide inside a label that covers the whole field. A `ch`-based width was
+  inconsistent in the Vite preview; the fixed width does not depend on font
+  metrics.
+- WebView2 does not center text in a fixed-height button the way the Linux
+  Vite preview does. `.button` uses `display: inline-flex`, centered items and
+  `line-height: 1`; `.step-button`, `.icon-button` and `.keycap` each have
+  explicit centering too. The footer labels sat against the top of their 36px
+  boxes until `db06e72`.
+- Use a Windows test build for the final visual check. The Vite preview covers
+  layout and state transitions, but it missed the button alignment bug. The
+  preview supports `?preview=paused`, `?preview=unavailable`, `?preview=error`
+  and `?preview=fatal`.
+- Exercise the active, paused, unavailable, error, fatal, key-capture,
+  duplicate-key, invalid-delay and saving states. At the 50 and 1000 ms bounds
+  the matching stepper is disabled. Escape cancels capture. The delay field is
+  reachable by keyboard and its whole label focuses the input.
+- Custom buttons and inputs set `appearance: none`, so later edits should not
+  depend on native control metrics. Inputs and error messages keep
+  `user-select: text` although the page disables selection.
+- Light `--faint` is `#637072`. The earlier `#768182` gave the small meta,
+  hint and footer text about 3.5 to 3.8:1 contrast. Keep small secondary text
+  at 4.5:1 or higher.
+
 ## Gotchas
 
 - In this dev container the default `/opt/rust/rustup` is writable and has the
@@ -234,9 +279,6 @@ guard, repeat filter, release pipeline) is supporting implementation.
   pins together with their comments.
 - The settings window's close button hides it; only tray Quit (or the fatal
   Quit button) exits. `app.exit` must run after `Backend::shutdown`.
-- Do not rely on the WebView2 user-agent style to vertically centre a button
-  with a fixed height; set `display: inline-flex; align-items: center` (or
-  grid) explicitly, as `.button` now does.
 - Tauri custom commands are not in the capability file; if an app ACL manifest
   is added later, add permissions for them to the settings window.
 - The frontend preview fallback is enabled only when

@@ -86,6 +86,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Footer button labels** — the Revert, Save changes and Quit labels now use
   explicit flex centering instead of relying on WebView2's native button
   baseline; they no longer sit against the top edge.
+- **Settings window review pass** — custom buttons and inputs opt out of
+  native appearance. The delay steppers disable at the 50 ms and 1000 ms
+  bounds, an invalid delay gets an error border and its message in the footer
+  row, small text uses a darker secondary color in light mode, and the fatal
+  screen scrolls when its content is taller than the window. Inputs and error
+  messages can be selected.
 
 ## [0.1.0] - 2026-09-05
 

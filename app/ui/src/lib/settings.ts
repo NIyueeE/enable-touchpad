@@ -13,7 +13,7 @@ export function parseDelay(
 ): DelayResult {
     const trimmed = text.trim();
     if (trimmed.length === 0) {
-        return { value: null, error: "Enter a hold delay in milliseconds." };
+        return { value: null, error: "Enter a delay in milliseconds." };
     }
     if (!/^[0-9]+$/.test(trimmed)) {
         return { value: null, error: "Use a whole number of milliseconds." };
@@ -22,7 +22,7 @@ export function parseDelay(
     if (!Number.isSafeInteger(value) || value < min || value > max) {
         return {
             value: null,
-            error: `Hold delay must be between ${min.toString()} and ${max.toString()} ms.`,
+            error: `Use a value from ${min.toString()} to ${max.toString()} ms.`,
         };
     }
     return { value, error: null };

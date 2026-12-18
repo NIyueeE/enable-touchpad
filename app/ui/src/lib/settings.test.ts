@@ -34,6 +34,18 @@ describe("parseDelay", () => {
         expect(parseDelay("49", 50, 1000).value).toBeNull();
         expect(parseDelay("1001", 50, 1000).value).toBeNull();
     });
+
+    it("gives concise validation messages", () => {
+        expect(parseDelay("", 50, 1000).error).toBe(
+            "Enter a delay in milliseconds.",
+        );
+        expect(parseDelay("200.5", 50, 1000).error).toBe(
+            "Use a whole number of milliseconds.",
+        );
+        expect(parseDelay("1001", 50, 1000).error).toBe(
+            "Use a value from 50 to 1000 ms.",
+        );
+    });
 });
 
 describe("draft state", () => {

@@ -279,6 +279,9 @@ code-level.**
   release time (§5).
 - **Prove it, don't assume it.** Every "it works" claim must be backed by
   real command output from this session; no output, no claim.
+- **Check UI in its target webview.** A Linux Vite preview does not show
+  WebView2 form-control layout. For a visual change, check a Windows test
+  build or record that the check is still pending.
 - **No corpses.** Commented-out code and `todo!()` stubs get removed, not
   accumulated (the `todo` lint already watches).
 - **End-of-session ritual.** A session ends with `just fmt` + `just check`,

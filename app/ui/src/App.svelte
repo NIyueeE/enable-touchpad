@@ -56,12 +56,24 @@
             limits.maxHoldDelayMs,
         ),
     );
+    const feedback = $derived.by((): FormMessage | null => {
+        if (delay.error !== null) {
+            return { kind: "error", text: delay.error };
+        }
+        return message;
+    });
     const supported = $derived(new Set(editor?.supportedKeys ?? []));
     const duplicate = $derived(hasDuplicateBinding(draft));
     const dirty = $derived(isDraftDirty(draft, saved, delay.value));
     const canEdit = $derived(!saving && saved !== null);
     const saveDisabled = $derived(
         saving || !dirty || delay.value === null || duplicate,
+    );
+    const canDecrease = $derived(
+        delay.value !== null && delay.value > limits.minHoldDelayMs,
+    );
+    const canIncrease = $derived(
+        delay.value !== null && delay.value < limits.maxHoldDelayMs,
     );
     const delayPercent = $derived(percentOfRange(delay.value, limits));
     const statusKind = $derived(statusKindFor(status));
@@ -388,14 +400,17 @@
                         class="step-button"
                         type="button"
                         aria-label={`Decrease hold delay by ${STEP_MS_TEXT} milliseconds`}
-                        disabled={saving}
+                        disabled={saving || !canDecrease}
                         onclick={() => {
                             adjustDelay(-STEP_MS);
                         }}
                     >
                         −
                     </button>
-                    <label class="delay-field">
+                    <label
+                        class="delay-field"
+                        class:delay-field-invalid={delay.error !== null}
+                    >
                         <span class="delay-value">
                             <input
                                 class="delay-input"
@@ -405,7 +420,9 @@
                                 spellcheck="false"
                                 aria-label="Hold delay in milliseconds"
                                 aria-invalid={delay.error !== null}
-                                aria-describedby="delay-description"
+                                aria-describedby={delay.error === null
+                                    ? "delay-description"
+                                    : "delay-description delay-error"}
                                 bind:value={draft.holdDelayMs}
                                 oninput={clearFeedback}
                                 disabled={saving}
@@ -419,7 +436,7 @@
                         class="step-button"
                         type="button"
                         aria-label={`Increase hold delay by ${STEP_MS_TEXT} milliseconds`}
-                        disabled={saving}
+                        disabled={saving || !canIncrease}
                         onclick={() => {
                             adjustDelay(STEP_MS);
                         }}
@@ -438,12 +455,6 @@
                     </div>
                     <span>{limits.maxHoldDelayMs} ms</span>
                 </div>
-
-                {#if delay.error !== null}
-                    <p class="field-error" role="alert">
-                        {delay.error}
-                    </p>
-                {/if}
             </section>
 
             <section class="section" aria-labelledby="mouse-heading">
@@ -500,12 +511,13 @@
         <footer class="footer">
             <p
                 class="message"
-                class:message-success={message?.kind === "success"}
-                class:message-error={message?.kind === "error"}
-                role={message?.kind === "error" ? "alert" : "status"}
+                class:message-success={feedback?.kind === "success"}
+                class:message-error={feedback?.kind === "error"}
+                role={feedback?.kind === "error" ? "alert" : "status"}
                 aria-live="polite"
+                id={delay.error === null ? undefined : "delay-error"}
             >
-                {message?.text ?? ""}
+                {feedback?.text ?? ""}
             </p>
             <div class="actions">
                 <button

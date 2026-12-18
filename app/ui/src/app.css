@@ -10,7 +10,7 @@
     --well: #eeece4;
     --ink: #1f2728;
     --muted: #5d696a;
-    --faint: #768182;
+    --faint: #637072;
     --line: #dedbd1;
     --line-strong: #c9c3b6;
     --accent: #2b7b73;
@@ -86,6 +86,7 @@ body {
 
 button,
 input {
+    appearance: none;
     font: inherit;
 }
 
@@ -253,6 +254,7 @@ input:focus-visible {
 .banner p {
     margin: 0;
     color: var(--ink);
+    user-select: text;
     text-wrap: pretty;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
@@ -418,6 +420,16 @@ input:focus-visible {
     box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
+.delay-field-invalid,
+.delay-field-invalid:hover {
+    border-color: var(--danger);
+}
+
+.delay-field-invalid:focus-within {
+    border-color: var(--danger);
+    box-shadow: 0 0 0 3px var(--danger-soft);
+}
+
 .delay-input {
     flex: 0 0 auto;
     width: 76px;
@@ -498,6 +510,7 @@ input:focus-visible {
     color: var(--danger);
     font-size: 11px;
     line-height: 1.5;
+    user-select: text;
 }
 
 .bindings {
@@ -604,6 +617,7 @@ input:focus-visible {
     color: var(--muted);
     font-size: 11px;
     line-height: 1.45;
+    user-select: text;
     white-space: pre-wrap;
 }
 
@@ -679,8 +693,8 @@ input:focus-visible {
     grid-column: 1 / -1;
     margin: 2px 0 0;
     color: var(--faint);
-    font-size: 10px;
-    line-height: 1.4;
+    font-size: 10.5px;
+    line-height: 1.45;
 }
 
 .footer-note-warning {
@@ -689,11 +703,17 @@ input:focus-visible {
 
 .centered {
     display: flex;
+    flex-direction: column;
     align-items: center;
-    justify-content: center;
     height: 100%;
     padding: 28px;
+    overflow-y: auto;
     background: var(--bg);
+}
+
+.centered > * {
+    flex: 0 0 auto;
+    margin-block: auto;
 }
 
 .loading {
