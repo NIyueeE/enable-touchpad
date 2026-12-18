@@ -35,6 +35,8 @@ Before touching anything, verify three things:
 
    Note: `cargo fmt` and `cargo clippy` are guaranteed by the components
    declared in `rust-toolchain.toml`; rustup installs them with the toolchain.
+   The frontend additionally requires Node.js 22.12+ and pnpm 11; `just setup`
+   verifies them and installs the locked dependencies in `app/ui`.
 
 3. **toolchain** — `rust-toolchain.toml` declares `channel = "stable"`; rustup
    resolves the latest stable automatically. Never hardcode a version number
@@ -49,8 +51,9 @@ normal).
 Principle: **fix the code first; a waiver is the last resort, and only
 code-level.**
 
-- Never "make errors disappear" by editing `Cargo.toml` `[lints]`,
-  `githooks/pre-commit`, or any check command.
+- Never "make errors disappear" by editing `Cargo.toml` `[workspace.lints]`,
+  `githooks/pre-commit`, `tsconfig.json`, `eslint.config.js`, or any check
+  command.
 - When a waiver is truly needed, relax **in code only**:
   - prefer `#[expect(clippy::lint_name)]` (it starts producing a compile
     warning once the lint stops firing, preventing stale allows), fall back to
@@ -59,6 +62,9 @@ code-level.**
     module-level `#![allow(...)]`, or crate-level relaxation;
   - a one-line reason comment at the waiver point is mandatory (plus a linked
     issue, if any).
+  - frontend waivers follow the same principle: fix the expression or type; a
+    single-line reasoned ESLint suppression is the last resort, never a
+    config-level or file-level relaxation.
 - Only two legitimate scenarios:
   1. **genuinely unavoidable** — the business need demands it and no equally
      reasonable alternative exists;
@@ -70,12 +76,15 @@ code-level.**
   fixable; waive only as above when truly unfixable. Never delete, comment
   out, or bypass a check.
 - The chain has three local moments: **fast gates** (`githooks/pre-commit`:
-  fmt / secrets / machete / docs / clippy) run on commit, **heavy gates**
-  (`githooks/pre-push`: audit / deny / test) run on push, and the **release
+  fmt / secrets / machete / docs / frontend check+build / clippy) run on
+  commit, **heavy gates**
+  (`githooks/pre-push`: cargo audit / cargo deny / npm audit / frontend tests
+  / Rust tests) run on push, and the **release
   review** (`githooks/pre-tag`: tag↔version, changelog shape, clean tree,
   advisory checklist) runs on a `v*` tag. CI runs the context-free gates
   (`just verify`, `just deps`, `just build-release`, `just image`) plus
-  macOS/Windows tests and workflow/hook lint; a scheduled security workflow
+  macOS/Windows tests, Windows Tauri clippy and workflow/hook lint; a scheduled
+  security workflow
   re-checks advisories on an unchanged tree. The release review is not part of
   `just check`.
   All of them are "the checks" and bound by this discipline.
@@ -84,7 +93,7 @@ code-level.**
 
 - Verify the docs still tell the truth about the code:
   - lint tables in docs/lint-policy.md / docs/lint-policy.zh.md ↔
-    `[lints]` in `Cargo.toml`;
+    `[workspace.lints]` in `Cargo.toml` and the UI lint configs;
   - gate tables in docs/checks.md / docs/checks.zh.md ↔ the actual commands in
     the hooks (`githooks/pre-commit`, `githooks/pre-push` and
     `githooks/pre-tag`);
@@ -149,7 +158,8 @@ code-level.**
   4. publishes the draft only after every artifact is ready.
 - Release targets and the binary name are data, not workflow literals:
   `.github/targets.json` holds the target matrix, and the release/test-build
-  plan jobs read the package name from `Cargo.toml`.
+  plan jobs read the product package name from `app/Cargo.toml`. The version
+  lives in `[workspace.package]`; the product inherits it.
 - The `publish` job runs in the `release` environment. Configure required
   reviewers on that environment to make a public release wait for approval;
   the draft and all assets exist before the job starts.
@@ -162,7 +172,8 @@ code-level.**
   for every `v*` tag in a push, against the tag's commit. A tag-only push
   stops after the review; the tagged commit's heavy gates ran on its branch
   push, so run `just check` on the commit first if it never went through one.
-- The review checks: tag name ↔ `Cargo.toml` version, `Cargo.lock` sync,
+- The review checks: tag name ↔ `[workspace.package]` version, product version
+  inheritance, `Cargo.lock` sync,
   exactly one dated `## [x.y.z] - YYYY-MM-DD` section with prose and an empty
   `[Unreleased]`, a clean working tree and an absent tag (local mode), plus an
   advisory checklist. `release.yml` re-enforces the version, changelog,
@@ -183,8 +194,8 @@ code-level.**
   pushing one:
   1. an explicit human request (agents must never create release tags on
      their own initiative);
-  2. `version` in `Cargo.toml` equals the tag version, and `Cargo.lock` is
-     in sync;
+  2. the workspace version in `Cargo.toml` equals the tag version, the product
+     inherits it, and `Cargo.lock` is in sync;
   3. exactly one dated `## [x.y.z] - YYYY-MM-DD` section exists in
      `CHANGELOG.md`, with prose, and `[Unreleased]` is empty;
   4. `just check` is green on the tagged commit (and `just tag-check` passes).
@@ -207,11 +218,12 @@ code-level.**
 ## 7. Deriving a new project from this template
 
 - Click **Use this template**, then follow the rename checklist in
-  docs/using-this-template.md. The main trap is `Cargo.toml`: `name` drives the
-  binary, release archive names, test-build artifact paths and the image build
-  arg; `repository` drives the docs and links. `tests/cli.rs` derives its
-  binary env name from `CARGO_PKG_NAME`, and the release and test-build
-  workflows read the package name from `Cargo.toml`.
+  docs/using-this-template.md. The main trap is `app/Cargo.toml`: its package
+  name drives the binary, release archive names, test-build artifact paths and
+  the image build arg; `[workspace.package]` in the root `Cargo.toml` owns the
+  version and common metadata. `app/tests/cli.rs` derives its binary env name
+  from the product package, and the release and test-build workflows read that
+  name from `app/Cargo.toml`.
 - After renaming: `just setup` → `just check` → first commit (the pre-commit
   gate runs automatically and `just check` is the safety net for anything
   missed).
@@ -222,11 +234,12 @@ code-level.**
 - commit → fast gates; push to a branch → heavy gates; **push of a `v*` tag →
   release review, then release (§5, deliberate)**; a docs-only commit or push
   takes the two-gate path (`githooks/docs-only`). PR or push to `main` → CI
-  classifies the change set: code runs the secret scan, `just verify`,
-  `just build-release`, `just deps`, `just image`, macOS/Windows tests and
+  classifies the change set: code runs the secret scan, frontend setup,
+  `just verify` (Rust and frontend), `just build-release`, `just deps` (cargo
+  and npm audits), `just image`, macOS/Windows tests, Windows Tauri clippy and
   workflow/hook lint; docs run the secret scan and the docs gate. CI, release
-  and test-build share `.github/actions/rust-setup` and
-  `.github/actions/rust-gates`.
+  and test-build share `.github/actions/rust-setup`,
+  `.github/actions/frontend-setup` and `.github/actions/rust-gates`.
   The always-present `full check chain` job is the required check, so a
   docs-only PR is not blocked by a missing context. Branch protection on
   `main` requires that check, forbids force-pushes, and auto-deletes merged
@@ -239,9 +252,13 @@ code-level.**
   tables in `Cargo.toml`: `cargo add` resolves a compatible version
   requirement and updates `Cargo.lock` in the same step, avoiding
   hand-written specs that drift from the lock or trip the dependency gates.
-- Maintenance: Dependabot opens grouped weekly updates for GitHub Actions and
-  cargo dependencies; they merge only with CI green. `cargo outdated` is
-  advisory in the scheduled security workflow, not a blocking gate.
+  Frontend dependencies are added with `pnpm --dir app/ui add`
+  (or `add -D`) and kept in `app/ui/pnpm-lock.yaml`; do not hand-edit the
+  dependency block or delete the lockfile.
+- Maintenance: Dependabot opens grouped weekly updates for GitHub Actions,
+  cargo and npm dependencies; they merge only with CI green. `cargo outdated
+  --workspace` and `pnpm outdated` are advisory in the scheduled security
+  workflow, not blocking gates.
 - Security reports go through GitHub's private vulnerability reporting
   (SECURITY.md), never public issues.
 

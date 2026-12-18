@@ -1,0 +1,21 @@
+[package]
+name = "enable-touchpad"
+version.workspace = true
+edition.workspace = true
+description = "Tray and settings app for enable-touchpad."
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[target."cfg(windows)".dependencies]
+enable-touchpad-backend = { version = "0.1.0", path = ".." }
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+tauri = { version = "2", default-features = false, features = ["wry", "tray-icon", "image-png", "common-controls-v6"] }
+tauri-plugin-single-instance = "2"
+
+[build-dependencies]
+tauri-build = "2"

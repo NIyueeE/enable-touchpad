@@ -32,6 +32,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       bin: ${{ steps.plan.outputs.bin }}
+      package: ${{ steps.plan.outputs.package }}
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,16 +41,20 @@ jobs:
         id: plan
         run: |
           set -euo pipefail
-          bin="$(sed -n 's/^name = "\([^"]*\)"/\1/p' Cargo.toml | head -1)"
-          [ -n "$bin" ] || { echo "::error::Cargo.toml has no package name"; exit 1; }
+          bin="$(sed -n 's/^name = "\([^"]*\)"/\1/p' app/Cargo.toml | head -1)"
+          [ -n "$bin" ] || { echo "::error::app/Cargo.toml has no package name"; exit 1; }
+          package="$bin"
           matrix="$(jq -c '[.[] | select(.release == true)] | {include: .}' .github/targets.json)"
           count="$(jq '.include | length' <<<"$matrix")"
           if [ "$count" -eq 0 ]; then
             echo "::error::.github/targets.json has no release targets"
             exit 1
           fi
-          echo "bin=$bin" >> "$GITHUB_OUTPUT"
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          {
+            echo "bin=$bin"
+            echo "package=$package"
+            echo "matrix=$matrix"
+          } >> "$GITHUB_OUTPUT"
           echo "planned $count release target(s): $matrix"
 
   check:
@@ -67,6 +72,8 @@ jobs:
           tools: cargo-machete,cargo-audit,cargo-deny
           install-just: "true"
 
+      - uses: ./.github/actions/frontend-setup
+
       - name: Verify the tag commit is on main
         run: |
           set -euo pipefail
@@ -77,16 +84,25 @@ jobs:
           fi
           echo "ok: $GITHUB_REF_NAME is on main"
 
-      - name: Verify version matches Cargo.toml
+      - name: Verify version matches the workspace package
         run: |
           set -euo pipefail
-          CARGO_VERSION=$(grep '^version = ' Cargo.toml | head -1 | sed 's/.*"\(.*\)".*/\1/')
-          TAG_VERSION="${GITHUB_REF_NAME#v}"
-          if [ "$CARGO_VERSION" != "$TAG_VERSION" ]; then
-            echo "::error::Mismatch: Cargo.toml version=$CARGO_VERSION, tag=$TAG_VERSION"
+          CARGO_VERSION=$(awk '
+            /^\[workspace\.package\]/ { in_package = 1; next }
+            /^\[/ { in_package = 0 }
+            in_package && /^version = / { gsub(/"/, "", $3); print $3; exit }
+          ' Cargo.toml)
+          [ -n "$CARGO_VERSION" ] || { echo "::error::Cargo.toml has no [workspace.package] version"; exit 1; }
+          if ! grep -q '^version.workspace = true$' app/Cargo.toml; then
+            echo "::error::app/Cargo.toml must inherit the workspace version"
             exit 1
           fi
-          echo "ok: tag $GITHUB_REF_NAME matches Cargo.toml version $CARGO_VERSION"
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          if [ "$CARGO_VERSION" != "$TAG_VERSION" ]; then
+            echo "::error::Mismatch: workspace version=$CARGO_VERSION, tag=$TAG_VERSION"
+            exit 1
+          fi
+          echo "ok: tag $GITHUB_REF_NAME matches workspace version $CARGO_VERSION"
 
       - name: Verify CHANGELOG section (single source of release notes)
         run: |
@@ -197,6 +213,14 @@ jobs:
           targets: ${{ matrix.target }}
           cache-key: ${{ matrix.target }}
 
+      - uses: ./.github/actions/frontend-setup
+        if: startsWith(matrix.target, 'windows')
+
+      - name: Build frontend for the Windows app
+        if: startsWith(matrix.target, 'windows')
+        shell: bash
+        run: pnpm --dir app/ui run build
+
       - name: Install musl tools
         if: matrix.musl
         run: sudo apt-get update && sudo apt-get install -y musl-tools
@@ -205,6 +229,8 @@ jobs:
         uses: taiki-e/upload-rust-binary-action@f0d45ae91ee7b8ee928de7a9d04d893a08bcbec6 # v1.30.2
         with:
           bin: ${{ needs.plan.outputs.bin }}
+          package: ${{ needs.plan.outputs.package }}
+          manifest-path: app/Cargo.toml
           target: ${{ matrix.target }}
           build-tool: cargo
           locked: true
@@ -229,13 +255,13 @@ jobs:
         run: cargo install cargo-cyclonedx --locked
 
       - name: Generate CycloneDX SBOM
-        run: cargo cyclonedx --format json --override-filename sbom.cdx --spec-version 1.6
+        run: cargo cyclonedx --manifest-path app/Cargo.toml --target all --format json --override-filename sbom.cdx --spec-version 1.6
 
       - name: Upload SBOM to the draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        run: gh release upload "$GITHUB_REF_NAME" sbom.cdx.json --clobber
+        run: gh release upload "$GITHUB_REF_NAME" app/sbom.cdx.json --clobber
 
   image:
     name: publish GHCR image

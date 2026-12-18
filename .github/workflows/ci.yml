@@ -86,6 +86,8 @@ jobs:
           tools: cargo-machete,cargo-audit,cargo-deny
           install-just: "true"
 
+      - uses: ./.github/actions/frontend-setup
+
       - name: Secret scan (PR/push diff)
         env:
           RANGE: ${{ needs.changes.outputs.range }}
@@ -117,8 +119,20 @@ jobs:
         with:
           cache-key: ${{ matrix.os }}
 
+      - uses: ./.github/actions/frontend-setup
+        if: matrix.os == 'windows-2022'
+
+      - name: Build frontend for the Windows app
+        if: matrix.os == 'windows-2022'
+        shell: bash
+        run: pnpm --dir app/ui run build
+
+      - name: Strict clippy (Windows app)
+        if: matrix.os == 'windows-2022'
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
       - name: Run tests
-        run: cargo test --locked
+        run: cargo test --locked --workspace
 
   docs:
     name: docs alignment

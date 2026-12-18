@@ -1,0 +1,490 @@
+//! Tauri shell: tray menu, settings window and the bridge to the backend.
+//!
+//! The backend owns all policy. This module only renders its state, forwards
+//! user actions, and turns failures into a visible error instead of leaving
+//! a tray icon that looks healthy while everything is broken.
+
+use enable_touchpad_backend::config::{MAX_HOLD_DELAY_MS, MIN_HOLD_DELAY_MS, Settings};
+use enable_touchpad_backend::keys::SUPPORTED_CODES;
+use enable_touchpad_backend::{Backend, BackendStatus};
+use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use tauri::image::Image;
+use tauri::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tauri::{App, AppHandle, Emitter, Manager, Window, WindowEvent};
+
+/// Tray icon id.
+const TRAY_ID: &str = "enable-touchpad";
+/// Settings window label from `tauri.conf.json`.
+const SETTINGS_WINDOW: &str = "settings";
+/// Event used to push feature state into an open settings window.
+const EVENT_BACKEND_STATUS: &str = "backend-status";
+/// Tray menu ids.
+const MENU_ENABLE: &str = "enable";
+const MENU_SETTINGS: &str = "settings";
+const MENU_QUIT: &str = "quit";
+/// Embedded tray bitmap.
+const TRAY_ICON_PNG: &[u8] = include_bytes!("../../assets/icon_32.png");
+/// Channel value for the dimmed (feature-off) tray icon.
+const DIM_PERCENT: u8 = 38;
+
+/// Running Tauri application.
+pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    tauri::Builder::default()
+        // The plugin must be registered before app setup: a second launch is
+        // detected before it can create a duplicate tray or backend.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_settings(app);
+        }))
+        .invoke_handler(tauri::generate_handler![
+            editor_state,
+            save_settings,
+            quit_app
+        ])
+        .on_window_event(on_window_event)
+        .setup(setup)
+        .run(tauri::generate_context!())
+        .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)
+}
+
+fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
+    let log_path =
+        enable_touchpad_backend::logging::log_path().map(|path| path.display().to_string());
+    let (backend, startup_error) = match Backend::start() {
+        Ok(backend) => (Some(Arc::new(backend)), None),
+        Err(error) => {
+            log::error!("backend failed to start: {error}");
+            (None, Some(error.to_string()))
+        }
+    };
+
+    app.manage(AppState {
+        backend,
+        startup_error,
+        last_error: Mutex::new(None),
+        tray: Mutex::new(None),
+        log_path,
+        exiting: AtomicBool::new(false),
+    });
+
+    setup_tray(app)?;
+    show_settings(app.handle());
+    Ok(())
+}
+
+fn setup_tray(app: &App) -> tauri::Result<()> {
+    let icons = load_icons()?;
+    let state = app.state::<AppState>();
+    let signal = state.current_signal();
+    let backend_available = state.backend.is_some();
+
+    let enable = CheckMenuItem::with_id(
+        app,
+        MENU_ENABLE,
+        "Enable",
+        backend_available,
+        signal.feature_enabled,
+        None::<&str>,
+    )?;
+    let settings = MenuItem::with_id(app, MENU_SETTINGS, "Settings…", true, None::<&str>)?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, MENU_QUIT, "Quit", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&enable, &settings, &separator, &quit])?;
+
+    let initial_icon = if signal.feature_enabled {
+        icons.on.clone()
+    } else {
+        icons.off.clone()
+    };
+    let tray = TrayIconBuilder::with_id(TRAY_ID)
+        .icon(initial_icon)
+        .menu(&menu)
+        .tooltip(tooltip(&signal, backend_available))
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| handle_menu_event(app, &event))
+        .on_tray_icon_event(|tray, event| handle_tray_icon_event(tray, &event))
+        .build(app)?;
+
+    let handles = TrayHandles {
+        tray,
+        enable,
+        icons,
+    };
+    *lock(&state.tray) = Some(handles.clone());
+
+    if let Some(window) = app.get_webview_window(SETTINGS_WINDOW) {
+        let _ = window.set_icon(handles.icons.on.clone());
+    }
+    Ok(())
+}
+
+fn handle_menu_event(app: &AppHandle, event: &MenuEvent) {
+    match event.id().as_ref() {
+        MENU_ENABLE => toggle_feature(app),
+        MENU_SETTINGS => show_settings(app),
+        MENU_QUIT => begin_quit(app),
+        _ => {}
+    }
+}
+
+fn handle_tray_icon_event(tray: &TrayIcon, event: &TrayIconEvent) {
+    if let TrayIconEvent::Click {
+        button: MouseButton::Left,
+        button_state: MouseButtonState::Up,
+        ..
+    } = event
+    {
+        show_settings(tray.app_handle());
+    }
+}
+
+fn toggle_feature(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let Some(backend) = state.backend.clone() else {
+        return;
+    };
+    let target = !backend.status().feature_enabled;
+    let handles = state.tray_handles();
+
+    if let Some(handles) = &handles
+        && let Err(error) = handles.enable.set_enabled(false)
+    {
+        log::warn!("could not disable the tray Enable item while applying: {error}");
+    }
+
+    let app_handle = app.clone();
+    let spawn = std::thread::Builder::new()
+        .name("etp-toggle".to_string())
+        .spawn(move || {
+            let state = app_handle.state::<AppState>();
+            let result = backend.set_feature_enabled(target);
+            let failed = result.is_err();
+            match result {
+                Ok(_) => {
+                    state.set_last_error(None);
+                    log::info!("feature_enabled set to {target}");
+                }
+                Err(error) => {
+                    let message = format!("Could not change the enable switch: {error}");
+                    log::error!("{message}");
+                    state.set_last_error(Some(message));
+                }
+            }
+            let signal = state.current_signal();
+            update_tray(&state, &signal, state.backend.is_some());
+            let _ = app_handle.emit(EVENT_BACKEND_STATUS, signal);
+            if failed {
+                show_settings(&app_handle);
+            }
+        });
+
+    if let Err(error) = spawn {
+        log::error!("could not start the tray toggle worker: {error}");
+        let signal = state.current_signal();
+        update_tray(&state, &signal, state.backend.is_some());
+    }
+}
+
+fn begin_quit(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if state.exiting.swap(true, Ordering::AcqRel) {
+        return;
+    }
+
+    let app_handle = app.clone();
+    let spawn = std::thread::Builder::new()
+        .name("etp-quit".to_string())
+        .spawn(move || {
+            let state = app_handle.state::<AppState>();
+            if let Some(backend) = &state.backend {
+                backend.shutdown();
+            }
+            log::info!("exit requested from the tray");
+            app_handle.exit(0);
+        });
+
+    if let Err(error) = spawn {
+        log::error!("could not start the shutdown worker: {error}");
+        state.exiting.store(false, Ordering::Release);
+        if let Some(backend) = &state.backend {
+            backend.shutdown();
+        }
+        app.exit(0);
+    }
+}
+
+fn on_window_event(window: &Window, event: &WindowEvent) {
+    if let WindowEvent::CloseRequested { api, .. } = event {
+        let state = window.app_handle().state::<AppState>();
+        if state.exiting.load(Ordering::Acquire) {
+            return;
+        }
+        api.prevent_close();
+        if let Err(error) = window.hide() {
+            log::warn!("could not hide the settings window: {error}");
+        }
+    }
+}
+
+fn show_settings(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(SETTINGS_WINDOW) else {
+        log::warn!("settings window is missing");
+        return;
+    };
+    if let Err(error) = window.unminimize() {
+        log::warn!("could not restore the settings window: {error}");
+    }
+    if let Err(error) = window.show() {
+        log::warn!("could not show the settings window: {error}");
+    }
+    if let Err(error) = window.set_focus() {
+        log::warn!("could not focus the settings window: {error}");
+    }
+}
+
+fn update_tray(state: &AppState, signal: &BackendSignal, backend_available: bool) {
+    let Some(handles) = state.tray_handles() else {
+        return;
+    };
+
+    if let Err(error) = handles.enable.set_checked(signal.feature_enabled) {
+        log::warn!("could not update the Enable menu item: {error}");
+    }
+    if let Err(error) = handles.enable.set_enabled(backend_available) {
+        log::warn!("could not update the Enable menu item availability: {error}");
+    }
+    let icon = if signal.feature_enabled {
+        handles.icons.on.clone()
+    } else {
+        handles.icons.off.clone()
+    };
+    if let Err(error) = handles.tray.set_icon(Some(icon)) {
+        log::warn!("could not update the tray icon: {error}");
+    }
+    if let Err(error) = handles
+        .tray
+        .set_tooltip(Some(tooltip(signal, backend_available)))
+    {
+        log::warn!("could not update the tray tooltip: {error}");
+    }
+}
+
+fn tooltip(signal: &BackendSignal, backend_available: bool) -> String {
+    if !backend_available {
+        "enable-touchpad — backend unavailable".to_string()
+    } else if !signal.feature_enabled {
+        "enable-touchpad — paused".to_string()
+    } else if !signal.touchpad_available {
+        "enable-touchpad — touchpad unavailable".to_string()
+    } else {
+        "enable-touchpad — active".to_string()
+    }
+}
+
+fn load_icons() -> tauri::Result<TrayIcons> {
+    let on = Image::from_bytes(TRAY_ICON_PNG)?;
+    let mut dimmed = on.rgba().to_vec();
+    for pixel in dimmed.as_chunks_mut::<4>().0 {
+        let red = u8::try_from(u16::from(pixel[0]) * u16::from(DIM_PERCENT) / 100_u16)
+            .unwrap_or(pixel[0]);
+        let green = u8::try_from(u16::from(pixel[1]) * u16::from(DIM_PERCENT) / 100_u16)
+            .unwrap_or(pixel[1]);
+        let blue = u8::try_from(u16::from(pixel[2]) * u16::from(DIM_PERCENT) / 100_u16)
+            .unwrap_or(pixel[2]);
+        pixel[0] = red;
+        pixel[1] = green;
+        pixel[2] = blue;
+    }
+    let off = Image::new_owned(dimmed, on.width(), on.height());
+    Ok(TrayIcons { on, off })
+}
+
+#[tauri::command]
+async fn editor_state(app: AppHandle) -> Result<EditorStateDto, String> {
+    app.state::<AppState>().editor_state()
+}
+
+#[tauri::command]
+async fn save_settings(app: AppHandle, settings: SettingsDto) -> Result<EditorStateDto, String> {
+    let state = app.state::<AppState>();
+    let backend = state
+        .backend
+        .as_deref()
+        .ok_or_else(|| state.backend_error())?;
+    backend
+        .apply_settings(settings.into_settings())
+        .map_err(|error| error.to_string())?;
+    state.editor_state()
+}
+
+#[tauri::command]
+async fn quit_app(app: AppHandle) {
+    begin_quit(&app);
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[derive(Clone)]
+struct TrayIcons {
+    on: Image<'static>,
+    off: Image<'static>,
+}
+
+#[derive(Clone)]
+struct TrayHandles {
+    tray: TrayIcon,
+    enable: CheckMenuItem<tauri::Wry>,
+    icons: TrayIcons,
+}
+
+struct AppState {
+    backend: Option<Arc<Backend>>,
+    startup_error: Option<String>,
+    last_error: Mutex<Option<String>>,
+    tray: Mutex<Option<TrayHandles>>,
+    log_path: Option<String>,
+    exiting: AtomicBool,
+}
+
+impl AppState {
+    fn tray_handles(&self) -> Option<TrayHandles> {
+        lock(&self.tray).clone()
+    }
+
+    fn set_last_error(&self, error: Option<String>) {
+        *lock(&self.last_error) = error;
+    }
+
+    fn last_error(&self) -> Option<String> {
+        lock(&self.last_error).clone()
+    }
+
+    fn current_signal(&self) -> BackendSignal {
+        let Some(backend) = &self.backend else {
+            return BackendSignal {
+                feature_enabled: false,
+                touchpad_available: false,
+                error: self.startup_error.clone(),
+            };
+        };
+        BackendSignal::from_status(backend.status(), self.last_error())
+    }
+
+    fn editor_state(&self) -> Result<EditorStateDto, String> {
+        let Some(backend) = &self.backend else {
+            return Err(self.backend_error());
+        };
+        Ok(EditorStateDto {
+            settings: SettingsDto::from_settings(backend.settings()),
+            limits: LimitsDto {
+                min_hold_delay_ms: MIN_HOLD_DELAY_MS,
+                max_hold_delay_ms: MAX_HOLD_DELAY_MS,
+            },
+            supported_keys: SUPPORTED_CODES
+                .iter()
+                .map(|code| (*code).to_owned())
+                .collect(),
+            status: StatusDto::from_status(backend.status()),
+            error: self.last_error(),
+            log_path: self.log_path.clone(),
+        })
+    }
+
+    fn backend_error(&self) -> String {
+        let log_line = self.log_path.as_deref().map_or_else(
+            || "The log file path is unavailable.".to_owned(),
+            |path| format!("Log file: {path}"),
+        );
+        match &self.startup_error {
+            Some(error) => format!("The backend could not start: {error}\n\n{log_line}"),
+            None => format!("The backend is not running.\n\n{log_line}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BackendSignal {
+    feature_enabled: bool,
+    touchpad_available: bool,
+    error: Option<String>,
+}
+
+impl BackendSignal {
+    fn from_status(status: BackendStatus, error: Option<String>) -> Self {
+        Self {
+            feature_enabled: status.feature_enabled,
+            touchpad_available: status.touchpad_available,
+            error,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LimitsDto {
+    min_hold_delay_ms: u16,
+    max_hold_delay_ms: u16,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StatusDto {
+    feature_enabled: bool,
+    touchpad_available: bool,
+}
+
+impl StatusDto {
+    fn from_status(status: BackendStatus) -> Self {
+        Self {
+            feature_enabled: status.feature_enabled,
+            touchpad_available: status.touchpad_available,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsDto {
+    hold_delay_ms: u16,
+    left_click_key: String,
+    middle_click_key: String,
+    right_click_key: String,
+}
+
+impl SettingsDto {
+    fn from_settings(settings: Settings) -> Self {
+        Self {
+            hold_delay_ms: settings.hold_delay_ms,
+            left_click_key: settings.left_click_key,
+            middle_click_key: settings.middle_click_key,
+            right_click_key: settings.right_click_key,
+        }
+    }
+
+    fn into_settings(self) -> Settings {
+        Settings {
+            hold_delay_ms: self.hold_delay_ms,
+            left_click_key: self.left_click_key,
+            middle_click_key: self.middle_click_key,
+            right_click_key: self.right_click_key,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EditorStateDto {
+    settings: SettingsDto,
+    limits: LimitsDto,
+    supported_keys: Vec<String>,
+    status: StatusDto,
+    error: Option<String>,
+    log_path: Option<String>,
+}

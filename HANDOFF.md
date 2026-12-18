@@ -7,20 +7,20 @@ something the next session needs to know.
 
 ## Quick orientation
 
-- What this repo is: `enable-touchpad` — a headless Windows 11 backend that
-  briefly enables the precision touchpad while `CapsLock` is held, using an
-  embedded kanata engine and a state watchdog. The tray icon and settings
-  window are gone; the frontend is being reconsidered.
-  Live: https://github.com/NIyueeE/enable-touchpad
+- What this repo is: `enable-touchpad` — a Windows 11 tray app that briefly
+  enables the precision touchpad while `CapsLock` is held, using an embedded
+  kanata engine and a state watchdog. A Tauri 2 shell owns the tray and the
+  redesigned settings window.
+- Live: https://github.com/NIyueeE/enable-touchpad
 - Read order: AGENTS.md (rules) → this file (state) → docs/ (topic pages).
-- Local loop: `just setup` (once) → `just check` (local hooks) → commit/push.
-  CI/release use the context-free `just verify`, `just build-release` and
-  `just deps`; `just image` smoke-tests the static musl image.
-- Tests: `just test` (cargo-nextest when installed, otherwise `cargo test`).
+- Local loop: `just setup` → `just check` (local hooks) → commit/push.
+  `just run` builds the frontend and starts the app. CI/release use the
+  context-free `just verify`, `just build-release` and `just deps`;
+  `just image` smoke-tests the stub image.
+- Tests: `just test` (builds/tests the frontend, then the Rust workspace).
+- Frontend prerequisites: Node.js 22.12+ and pnpm 11.28.5.
 
 ## Product goal (fixed)
-
-The complete feature set is small; do not grow it by accident.
 
 1. Holding `CapsLock` longer than the configured delay enters the touchpad
    layer. The layer makes the three configured keys left, middle and right
@@ -29,180 +29,222 @@ The complete feature set is small; do not grow it by accident.
    accidental touches.
 3. A quick `CapsLock` tap toggles Caps Lock normally.
 4. The hold delay and the three keyboard bindings are configurable.
+5. The tray owns a persisted master switch. When it is off, `CapsLock` behaves
+   normally and the touchpad is handed back to Windows.
 
-Everything else (engine hosting, logging, single-instance guard, repeat
-filter, release pipeline) is supporting implementation, not a product feature.
+Everything else (tray mechanics, engine hosting, logging, single-instance
+guard, repeat filter, release pipeline) is supporting implementation.
 
 ## Current state (2026-12-18, `main`)
 
-- **Feature implementation matches the product goal.** `CapsLock` is now a
-  kanata `tap-hold-press` action: a short press emits `caps`, while holding
-  enters the `mouse` layer. The configured delay is used for both tap-hold
-  time arguments. `src/generator.rs` emits the mouse-layer mapping; the old
-  layer-inside-CapsLock action is gone.
-- **Configuration** is exactly `hold_delay_ms` (50–1000, default 200) plus
-  `left_click_key` / `middle_click_key` / `right_click_key`. Defaults are the
-  W3C codes `KeyQ`, `KeyW`, `KeyE`. Legacy short names such as `q` are accepted
-  and normalized through the same allowlist. Values are validated: keys must be
-  bindable and distinct by virtual key. Missing fields use defaults; removed
-  fields (`feature_enabled`, `capslock_key`) are ignored, so old configs keep
-  loading.
-- **The only platform seam is `Touchpad`.** `src/touchpad/mod.rs` defines
-  `Touchpad::sync(desired) -> SyncOutcome` plus compile-time platform modules;
-  `current()` selects exactly one implementation. Windows uses the official
-  `SPI_GETTOUCHPADPARAMETERS` query and the documented Precision Touchpad
-  driver hotkey Ctrl+Win+F24. The interface is not a dynamic trait object.
-  The old broad `Platform` trait was removed.
-- **The workspace was collapsed to two crates**: the root package and
-  `etp-ffi` (the only `unsafe` boundary). `etp-core` and `etp-platform` were
-  removed; their code now lives in root modules. The root is a library
-  (`src/lib.rs`) with a thin headless binary (`src/main.rs`), which keeps a
-  future in-process frontend possible.
-- **Compile-time platform code**: `src/engine/{mod,windows,unsupported}.rs`
-  and `src/touchpad/{mod,windows,unsupported}.rs`; only the target's module
-  is compiled. The shared kanata configuration generator and domain behavior
-  stay platform-neutral.
-- **kanata is retained deliberately.** It is the shared input engine for
-  future platforms and already implements the tap/hold and layer semantics.
-  It is still a heavy dependency (its crate pulls clap, arboard,
-  native-windows-gui, etc. even with default features off) and is
-  LGPL-3.0-only; distributing embedded binaries needs the corresponding
-  licence compliance/relinking work. Keep the engine behind the `engine`
-  module and revisit the dependency choice separately.
-- **Windows input details**:
-  - The repeat filter is installed **lazily on the first layer event**, from
-    the layer-monitor thread. That guarantees kanata's hook was installed
-    first, so the filter is the junior hook and sees repeats first. It runs on
-    its own message-pumping thread; the headless main thread no longer has a
-    UI message loop. Do not move it back to the main thread or install it
-    before kanata starts.
-  - The repeat-filter key list comes from the three configured bindings.
-  - Single-instance protection is now a portable OS file lock
-    (`src/instance.rs`), not a Win32 named mutex. `etp-ffi` no longer owns it.
-  - `SendInput`/`MapVirtualKeyW`/low-level hook declarations use
-    `windows-sys`; the only manually mirrored structure left is
-    `TOUCHPAD_PARAMETERS_V1` with its 44-byte compile-time assertion.
-- **Touchpad control** is strictly state-checked. If the state query is
-  unavailable (or no precision touchpad is present), `sync` returns
-  `Unsupported`, the watchdog logs once and disables itself rather than
-  blindly toggling. The Windows 11 `TOUCHPAD_PARAMETERS_V1` documentation
-  lists Windows 11 24H2 as the minimum; verify the intended minimum build
-  before advertising broad Windows 11 support.
-- **Watchdog**: desired state is just `layer_active`; the old `feature_enabled`
-  master-switch/managed split is gone. It enforces off at startup immediately,
-  uses the 400 ms settle guard after a correction and backs off idle retries
-  for 60 s after three failed corrections. Layer transitions bypass the idle
-  backoff.
-- **Icons/logo assets retained**: `assets/icon.ico` is still embedded by
-  `build.rs`; `icon_16.png`, `icon_32.png`, original artwork and
-  `make_icons.py` remain for the future frontend.
-- **Infrastructure** still follows rust-agents-template: shared composite
-  actions, five-target release matrix, draft-first release with SBOM and
+- **Workspace shape**: root package `enable-touchpad-backend` (library),
+  `etp-ffi` (Windows-only FFI), and product package `enable-touchpad` under
+  `app/` (Tauri app, Windows-only Tauri dependencies, stub on other targets).
+  Metadata and the version live in `[workspace.package]`; both Rust packages
+  inherit them. The app binary is enabled by the package name.
+- **Backend API**: `src/backend.rs` exposes `Backend::start`, `status`,
+  `settings`, `set_feature_enabled`, `apply_settings` and idempotent
+  `shutdown` (also called from `Drop`). Settings writes are atomic and
+  hot-applied. A failed save rolls the engine back best-effort. The root no
+  longer has a binary.
+- **Configuration** is `feature_enabled` (persisted, default true) plus
+  `hold_delay_ms` (50–1000, default 200) and the three W3C/legacy key fields.
+  `feature_enabled` came back with the tray switch; the old `capslock_key`
+  field is still ignored. The old `config.json` compatibility behavior is
+  preserved. `Settings` deliberately excludes `feature_enabled` so a settings
+  save cannot overwrite the tray's switch.
+- **Engine**: Windows-only kanata embedding. It now chooses a fresh loopback
+  control port per instance and waits for readiness; it no longer uses fixed
+  port 5829. Reloads are sent as `{"Reload":{"wait":true,"timeout_ms":3000}}`
+  and confirmed by reading through `ReloadResult` (including status/error and
+  timeout handling). Generated config writes are atomic. The disabled config
+  maps only `CapsLock` to itself. The repeat filter still installs lazily from
+  the layer monitor after kanata's hook.
+- **Watchdog**: restored `managed` state. Enabling enforces off; disabling
+  does a bounded, settle-aware final off check before unmanaging. The
+  sync lock prevents a stale layer event from racing unmanage. The watchdog
+  can be stopped and joined.
+- **Tray/app**: three items only — Enable (checkable), Settings…, Quit — with
+  a separator before Quit. Left-clicking the tray icon opens settings.
+  Second launch uses the Tauri single-instance plugin and focuses the window.
+  Launch shows the settings window; closing hides it. The app uses an
+  English-only UI. The tray icon dims while paused; tooltips report backend
+  unavailable / paused / touchpad unavailable / active. A startup backend
+  failure still leaves a tray and shows the error window.
+- **Tauri commands**: `editor_state`, `save_settings`, `quit_app`. Backend
+  status is pushed to the window as the `backend-status` event. Capability
+  `app/capabilities/settings.json` only grants `core:event:default`; custom app
+  commands are not under an app ACL manifest.
+- **Frontend**: `app/ui` uses Svelte 5 (runes), TypeScript 6.0.3, Vite 8,
+  Vitest, ESLint 10 with `typescript-eslint` `strictTypeChecked` +
+  `stylisticTypeChecked`, `eslint-plugin-svelte` recommended, `svelte-check`
+  strict (`--fail-on-warnings`), Prettier. TypeScript is pinned below 6.1
+  because typescript-eslint 8.76 declares `<6.1.0`; the latest npm TS 7 is
+  not supported. No UI component library. `app/ui/src/lib/preview.ts` is a
+  dev-only browser fallback for design work; production builds always invoke
+  Tauri.
+- **Settings design**: hold-delay number field with ±10 ms stepper and a
+  range gauge (50–1000 ms), three click bindings captured by pressing a key,
+  Esc cancels, inline duplicate/unsupported-key errors, save applies live,
+  pause/unavailable notices, fatal error screen with Quit. The preview was
+  checked at 464×620; no master switch in the window by design.
+- **Canvas/energy**: the previous Dioxus shell, cursor badge and main-thread
+  door are gone. Tauri's built-in tray/menu APIs replace them; no custom tray
+  abstraction. The settings window's close-to-tray behavior is Rust-side.
+- **Build behavior**: Tauri dependencies are compiled only on Windows. On
+  Linux/macOS the app is a stub. The Windows app manifest/icon comes from
+  `app/tauri.conf.json` (`../assets/icon.ico`, `icon_16.png`, `icon_32.png`).
+  The old root `build.rs` and winresource dependency were removed.
+- **Kanata console workaround**: `etp-ffi::console::claim_hidden_console` is
+  called before engine startup. A GUI-subsystem process with no console gets
+  a hidden one, forcing kanata's `AttachConsole(ATTACH_PARENT_PROCESS)` call to
+  fail (the branch kanata handles) instead of panicking when launched from a
+  terminal. Verify this remains after future kanata upgrades.
+- **Infrastructure**: shared composite actions (`rust-setup`, `frontend-setup`,
+  `rust-gates`), five-target release matrix, draft-first release with SBOM and
   attestations, GHCR image, docs-only path, pre-tag review, weekly security
-  workflow, tuned release profile and Containerfile.
-- **Release state**: `v0.1.0` is the released baseline. This backend redesign
-  is under `## [Unreleased]`; no new tag was cut (agents never tag without an
-  explicit human request).
-- **Verification**: `just verify`, `just deps`, `just build-release`,
-  `just image`, Linux tests and a Windows-target clippy cross-check are green.
-  The generated kanata config was validated with `kanata --check`. No
-  real-device test of the new tap/hold timing was possible in this session.
+  workflow, tuned release profile and Containerfile. The Windows release
+  archive is now the Tauri app; Linux/macOS archives are stubs.
+- **Frontend gates**: `just verify` runs `pnpm --dir app/ui run check`,
+  `pnpm --dir app/ui run build`, `pnpm --dir app/ui run test` and workspace
+  Rust clippy/tests. Pre-commit runs the frontend check/build. Pre-push runs
+  npm audit/frontend tests plus cargo audit/deny/tests. `just deps` also runs
+  `pnpm --dir app/ui audit --audit-level high`. `just freshness` checks both
+  ecosystems. CI has a dedicated frontend setup action; Windows platform tests
+  build the frontend and run strict workspace clippy before `cargo test`.
+- **Docs-only path**: only markdown and `docs/**` take the two-gate shortcut.
+  `assets/**` is no longer docs-only because the app uses assets at build and
+  runtime.
+- **Verification this session**: `just verify` passed (Linux, 2026-12-18;
+  8 frontend tests, 24 Rust tests, strict clippy and frontend check/build),
+  `just check` passed end to end (fast and heavy hooks),
+  `just deps` passed (cargo audit reports only allowed warnings; cargo deny
+  passes; pnpm audit clean), `just build-release` passed (Linux stub),
+  `just image` built and smoke-tested, `actionlint`, shellcheck and the
+  docs-gate self-test passed. A Windows-target workspace clippy pass with
+  `RUSTUP_HOME=/opt/rust/rustup` passed after installing `llvm-19` and
+  symlinking `llvm-rc` (resource compiler is needed only for cross-check).
+  Real Windows runtime testing of the new tray/settings app is still pending.
+- **Release state**: `v0.1.0` is the released baseline. This work is under
+  `## [Unreleased]`; no new tag was cut (agents never tag without an explicit
+  human request).
 
 ## Platform roadmap (planned, not scheduled)
 
 - The only multi-platform seam is `src/touchpad/`; each target compiles
-  exactly one implementation. Add a new platform by adding a target module
-  and selecting it in `touchpad::current()`.
-- Current backends: `windows` (adapted for Windows 11 with a precision
-  touchpad) and `unsupported` (other targets).
-- **macOS (planned)**: add a touchpad implementation (research the toggle
-  mechanism first; do not copy the Windows chord or `etp-ffi`). The shared
-  kanata engine may cover input capture there.
-- **Linux (planned)**: one implementation per desktop environment/toggle
-  mechanism (GNOME `gsettings`, KDE D-Bus, libinput/xinput, ...) selected at
-  compile time or by a per-platform factory. Keep the core free of
-  environment names.
-- Before the first non-Windows input backend: the engine's Windows embedding
-  is still target-gated. Keep the public `LayerEvent` boundary stable.
+  exactly one implementation. The engine is Windows-only today.
+- Current backends: `windows` (Windows 11 precision touchpad) and
+  `unsupported` (other targets).
+- **macOS (planned)**: add a touchpad implementation only after researching
+  the toggle mechanism; do not copy the Windows chord or `etp-ffi`. The Tauri
+  app is currently a stub outside Windows.
+- **Linux (planned)**: one implementation per desktop environment/mechanism;
+  keep the core free of environment names.
+- Before the first non-Windows input backend, the engine's Windows embedding
+  must be generalized; keep the public `LayerEvent` boundary stable.
 
 ## Decision log (why things are the way they are)
 
-- The product boundary is the four points above; the master switch and the
-  layer-internal CapsLock action were removed instead of kept.
-- The narrow `Touchpad::sync(desired)` abstraction was chosen over
-  `state()`/`set_enabled()`: platforms that can only toggle must be able to
-  hide their toggle-only quirk. No dynamic dispatch; platform modules and
-  `current()` are selected at compile time.
-- The state query is required; the legacy blind-toggle fallback was removed
-  because it cannot satisfy "touchpad stays off outside the layer".
-- Compile-time platform modules and their target-only dependencies are
-  deliberate; do not reintroduce a catch-all `Platform` trait.
-- `kanata` is kept for multi-platform input semantics; its dependency and
-  LGPL cost is an accepted temporary trade-off, not an accident.
-- The root is a library with a headless binary to keep a future in-process
-  frontend possible.
-- Bilingual docs (`docs/*.md` + `docs/*.zh.md`, README pair) are required;
-  meta files are English-only.
-- cargo deny runs alongside cargo audit; `cargo outdated` is advisory in the
-  scheduled security workflow.
-- Release notes come only from CHANGELOG.md; commits are free, `v*` tags are
-  deliberate (AGENTS.md §5).
+- The user chose **Tauri 2** for reliability with this feature set. The UI is
+  a separate product package so the backend stays platform-neutral; Tauri
+  dependencies are Windows-only.
+- **Svelte 5 + TypeScript + Vite** was chosen for a small stateful form with
+  a compact bundle and strong existing lint/type-check tooling. No component
+  library; the design follows the OS theme. TypeScript is pinned to 6.0.x
+  because typescript-eslint does not support TS 7.
+- **Rust lint strictness is shared** via `[workspace.lints]`: clippy
+  all/pedantic deny, `unwrap_used`/`expect_used`/`dbg_macro` deny,
+  `unsafe_code` forbid. `etp-ffi` keeps the narrow unsafe exception with local
+  safety comments. The frontend mirrors this with strict TS and strict
+  type-aware ESLint.
+- **Enable semantics**: persisted master switch, tray-only control, no switch
+  in the settings window. Disabling removes the layer mapping and returns the
+  touchpad to Windows; if the layer was held, the watchdog first confirms off.
+  Enabling restores the layer and re-arms the watchdog. The engine still runs
+  while disabled so re-enabling is instant; true exit is Quit.
+- **Tray three items/menu**: Enable checkable, Settings…, Quit; left-click
+  opens settings. The window shows on launch; closing hides to the tray. A
+  startup failure still shows the error window and leaves a tray.
+- **Dynamic control port** avoids colliding with a separately running kanata
+  and removes a fixed-port attack surface. The old fixed 5829 internal channel
+  is gone.
+- **Reload confirmation** is read from `ReloadResult` rather than treating
+  the first `Ok` as success. `Engine::start` waits for engine readiness.
+- **`feature_enabled` was re-added** after the user requested the tray switch;
+  do not remove it again as an accident. `Settings` excludes it.
+- **`assets/**` is not docs-only** because the icons now feed Tauri resources
+  and the tray. Assets changes take the full chain.
+- **UI is English** to match the repository's primary language and the menu
+  names requested; Chinese docs remain mirrored.
+- **No app ACL manifest**: Tauri custom commands are allowed to local
+  windows by default; the only capability grants event listening. Revisit if
+  custom-command permissions are added later.
 
 ## Open threads
 
-- **Frontend/tray redesign**: choose the stack/framework and decide how it
-  talks to this library/backend (config editing, runtime changes, clean quit).
-- **No clean shutdown path**: the headless binary has no graceful exit; if it
-  is killed while the layer is active, the touchpad can stay on. A future
-  frontend or a signal handler should release the layer before exit.
-- **No runtime config reload**: bindings/delay are read at startup; editing
-  `config.json` requires a restart. `apply_engine_config` was removed with
-  the old platform trait.
-- **Real-device verification of tap/hold** is pending. The generator output
-  passes `kanata --check`, and the delay semantics use
-  `tap-hold-press`; confirm on the Windows 11 device that a quick tap toggles
-  Caps Lock and a hold enters the layer at the configured threshold.
-- **Known drag stutter (device report, v0.1.0)**: holding a layer key while
-  sliding the touchpad can still stutter; SPI state stays correct during
-  holds. Suspected precision-touchpad driver typing guard reacting to physical
-  HID auto-repeat, below any user-mode filter. The repeat filter removes
-  kanata's own re-injections. Candidate next steps: tap-only click semantics,
-  vendor-tool investigation.
-- **LGPL/kanata distribution**: release archives still do not include kanata
-  source or relinkable objects. Decide whether to comply explicitly, stop
-  distributing embedded binaries, or replace the engine later.
+- **Real Windows verification** of the new tray/settings window is pending:
+  Tauri compile/link on the Windows runner, tray clicks, persisted Enable,
+  close-to-tray, clean Quit, key capture, event updates, and the hidden-console
+  workaround (launch from Explorer, PowerShell and cmd). The UI was checked
+  via the Vite preview, not inside WebView2.
+- **No full engine stop**: `Backend::shutdown` turns the touchpad off and stops
+  the watchdog, but kanata's hook threads live until process exit. The Tauri
+  Quit path exits immediately after shutdown. If library users need to stay
+  alive after shutdown, engine teardown must be designed.
+- **Kanata LGPL/kanata distribution**: release archives still do not include
+  kanata source or relinkable objects. Decide compliance, stop distributing
+  embedded binaries, or replace the engine later.
 - **Windows 11 minimum build**: `TOUCHPAD_PARAMETERS_V1` docs list 24H2; the
-  README currently says Windows 11. Settle the supported minimum before a
-  release.
-- MSRV (`rust-version`): deliberately undecided — it tensions with the floating
-  stable toolchain; ask before adding one.
-- Branch protection on `main` must keep requiring the `full check chain`
-  context; that name is produced by the always-running `gate` job.
+  README says Windows 11. Settle the supported minimum before a release.
+- **No installer/auto-start**: releases are raw binaries; settings are opened
+  manually or from the tray. If auto-start is added, add a background-launch
+  mode so login does not open the settings window.
+- **Real-device timing**: confirm the new hold delay and mouse-layer behavior
+  on the Windows device, plus drag stutter and console launch paths.
+- **Tauri build portability**: Windows builds need Windows (or a working
+  resource compiler for cross-check). The build script deliberately invokes
+  `tauri-build` only for a Windows target; Linux/macOS are stubs.
+- **iOS/macOS bundle/installer work** is out of scope; `bundle.active` is false
+  and only the raw exe is released.
+- MSRV (`rust-version`) deliberately undecided; toolchain floats stable.
+- Branch protection must keep requiring the `full check chain` context; that
+  name is produced by the always-running `gate` job.
 - Private vulnerability reporting must stay enabled in repo settings.
 - The GHCR package is private by default; make it public in package settings
   if the image should be publicly pullable.
+- Cargo audit currently reports 15 advisory warnings from the expanded Tauri
+  dependency graph but no blocking vulnerability; cargo deny passes. Revisit
+  the ignored advisory list if any becomes a real vulnerability.
 
 ## Gotchas
 
 - In this dev container the default `/opt/rust/rustup` is writable and has the
-  Windows cross target (`x86_64-pc-windows-msvc`); `~/.rustup` is root-owned
-  and target installs there fail. Prefer the default `RUSTUP_HOME`.
-- Cross-checking the Windows target on Linux builds without the icon resource
-  (winresource cannot find `rc.exe`) and prints a cargo warning; Windows CI
-  runners embed it for real.
-- The repeat filter's `install()` must stay after kanata's hook and on a
-  message-pumping thread. The old headless main-thread install would not have
-  delivered callbacks.
-- `tap-hold-press` is the chosen variant: another key press while `CapsLock`
-  is held activates the hold action immediately. Do not switch to plain
-  `tap-hold` without checking that mouse keys pressed before the timeout would
-  type instead of click.
-- `actions/checkout` etc. are SHA-pinned with `# vX` comments; bump via
-  Dependabot PRs, or update the SHA and the comment together.
-- Renaming anything? Follow docs/using-this-template.md and re-grep for the
-  old name afterwards. Note: renaming the package can leave a stale `target/`
-  cache that makes `cargo test` fail with `Os { code: 2, NotFound }` (the
-  cached test binary still points at the old bin path). `cargo clean -p
-  <name>` — or touching the test — fixes it locally; fresh checkouts and CI
-  are unaffected.
-- Never use `--no-verify` (AGENTS.md §4) and never bypass a gate (§2).
+  Windows cross target; `~/.rustup` is root-owned and target installs there
+  fail. Use `RUSTUP_HOME=/opt/rust/rustup`.
+- Windows-target cross clippy needs an `llvm-rc` on PATH (installed in this
+  container as `llvm-rc-19`, symlinked to `/tmp/etp-tools/llvm-rc`). It prints
+  "GNU compiler is not supported for this target" warnings but passes.
+- Before any Windows `cargo clippy/test` (including the app), the frontend
+  must be built: `pnpm --dir app/ui run build` (produces `app/ui/dist`).
+  `just` recipes, pre-commit, CI and test-build handle this.
+- `cargo test --workspace` on Windows compiles the Tauri app; on Linux/macOS it
+  compiles the app stub. A Linux full-check pass does not validate the Tauri
+  Rust code. Use the Windows-target clippy check or the Windows CI job.
+- `pnpm/action-setup` is pinned to a dereferenced commit SHA; update action
+  pins together with their comments.
+- The settings window's close button hides it; only tray Quit (or the fatal
+  Quit button) exits. `app.exit` must run after `Backend::shutdown`.
+- Tauri custom commands are not in the capability file; if an app ACL manifest
+  is added later, add permissions for them to the settings window.
+- The frontend preview fallback is enabled only when
+  `import.meta.env.DEV && !('__TAURI_INTERNALS__' in window)`. Production
+  builds always call Tauri.
+- The root package no longer has a binary. `just image` builds the app stub;
+  `just build-release` builds `-p enable-touchpad`.
+- `just tag` uses the first `^version =` in `Cargo.toml` (the workspace
+  version); keep `[workspace.package]` before any explicit dependency-style
+  version lines, and never add an explicit app version.
+- The generated SBOM must be `app/sbom.cdx.json`, not the root workspace SBOM;
+  release uploads it as `sbom.cdx.json`.
+- `githooks/docs-only` intentionally excludes `assets/**`; update docs and the
+  hook together if that ever changes.

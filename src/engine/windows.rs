@@ -5,92 +5,176 @@
 //! from the loopback control channel. The Windows auto-repeat filter is
 //! installed lazily on the first layer event, which guarantees it is a
 //! junior hook to kanata's hook and therefore sees repeats first.
+//!
+//! A fresh loopback port is reserved for each engine instance, so the app
+//! can never talk to a separately running kanata process. Configuration
+//! changes are applied with the `Reload` control command and confirmed with
+//! the protocol's `ReloadResult` response.
 
 use crate::config::AppConfig;
 use crate::engine::LayerEvent;
 use crate::error::BackendError;
 use crate::{generator, keys, paths};
-use kanata_state_machine::{Kanata, TcpServer, ValidatedArgs};
-use std::io::{BufRead, BufReader};
+use kanata_state_machine::{Kanata, SocketAddrWrapper, TcpServer, ValidatedArgs};
+use std::io::{BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::mpsc::SyncSender;
-use std::time::Duration;
-
-/// Fixed loopback port of the embedded kanata TCP server. Internal control
-/// channel only — never exposed to a frontend.
-const INTERNAL_PORT: u16 = 5829;
+use std::sync::mpsc::{SyncSender, sync_channel};
+use std::time::{Duration, Instant};
 
 /// Delay before the layer monitor retries a failed connection.
 const LAYER_MONITOR_RETRY: Duration = Duration::from_secs(2);
+/// How long the engine may take to initialise before startup fails.
+const START_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long to keep retrying the control connection after startup.
+const CONTROL_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+/// Pause between control-connection attempts.
+const CONTROL_RETRY_INTERVAL: Duration = Duration::from_millis(50);
+/// Bound on each control-channel read or write.
+const CONTROL_IO_TIMEOUT: Duration = Duration::from_secs(5);
+/// Bound on the reload work inside kanata.
+const RELOAD_WAIT_MS: u64 = 3_000;
+
+/// A running embedded kanata engine.
+#[derive(Debug)]
+pub struct Engine {
+    /// Private loopback port of this instance's kanata server.
+    port: u16,
+}
+
+impl Engine {
+    /// Regenerate the kanata config file and hot-reload the running instance.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the config is invalid, the generated file cannot
+    /// be written, or the engine does not confirm the reload.
+    pub fn apply_config(&self, config: &AppConfig) -> Result<(), BackendError> {
+        config.validate()?;
+        write_config_file(config)?;
+        set_repeat_filter_keys(config);
+        if !config.feature_enabled {
+            etp_ffi::repeat_filter::set_active(false);
+        }
+        send_reload(self.port)?;
+        log::info!(
+            "embedded kanata reloaded (feature_enabled={})",
+            config.feature_enabled
+        );
+        Ok(())
+    }
+}
 
 /// Spawn the embedded kanata stack and the layer monitor.
 ///
 /// # Errors
 ///
-/// Returns an error when the generated configuration cannot be written or
-/// the kanata stack cannot be initialised.
+/// Returns an error when the generated configuration cannot be written, the
+/// kanata stack cannot be initialised, or the control channel does not come up.
 pub fn start_engine(
     config: &AppConfig,
     layer_events: SyncSender<LayerEvent>,
-) -> Result<(), BackendError> {
+) -> Result<Engine, BackendError> {
     config.validate()?;
+    // kanata's non-GUI llhook startup attaches to the parent console and
+    // panics when that succeeds; give a GUI process its own hidden console so
+    // launching from PowerShell/cmd does not kill the engine thread.
+    etp_ffi::console::claim_hidden_console();
+    let port = reserve_port()?;
     let config_path = write_config_file(config)?;
-    let virtual_keys: Vec<u16> = [
-        config.left_click_key.as_str(),
-        config.middle_click_key.as_str(),
-        config.right_click_key.as_str(),
-    ]
-    .into_iter()
-    .filter_map(keys::code_to_vk)
-    .collect();
-    etp_ffi::repeat_filter::set_keys(&virtual_keys);
+    set_repeat_filter_keys(config);
 
+    let (ready_tx, ready_rx) = sync_channel(1);
     std::thread::spawn(move || {
-        if let Err(error) = run(config_path) {
+        if let Err(error) = run(config_path, port, &ready_tx) {
             log::error!("embedded kanata failed to start: {error}");
         }
     });
-    std::thread::spawn(move || layer_monitor_loop(&layer_events));
-    Ok(())
+
+    match ready_rx.recv_timeout(START_TIMEOUT) {
+        Ok(Ok(())) => {}
+        Ok(Err(message)) => return Err(BackendError::new(message)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            return Err(BackendError::new(
+                "embedded kanata did not become ready in time",
+            ));
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            return Err(BackendError::new(
+                "embedded kanata stopped before it became ready",
+            ));
+        }
+    }
+
+    std::thread::spawn(move || layer_monitor_loop(port, &layer_events));
+    Ok(Engine { port })
 }
 
-fn run(config_path: PathBuf) -> Result<(), BackendError> {
-    let address = format!("127.0.0.1:{INTERNAL_PORT}");
-    let tcp_address: std::net::SocketAddr = address
-        .parse()
-        .map_err(|error| BackendError::new(format!("{error}")))?;
+/// Reserve a loopback port for this engine instance.
+fn reserve_port() -> Result<u16, BackendError> {
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    Ok(listener.local_addr()?.port())
+}
+
+/// Initialise the kanata stack and then block in its event loop.
+fn run(
+    config_path: PathBuf,
+    port: u16,
+    ready: &SyncSender<Result<(), String>>,
+) -> Result<(), BackendError> {
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    let tcp_server_address = address
+        .to_string()
+        .parse::<SocketAddrWrapper>()
+        .map_err(|error| BackendError::new(format!("invalid loopback address: {error}")))?;
     let args = ValidatedArgs {
         paths: vec![config_path],
-        tcp_server_address: Some(
-            address
-                .parse()
-                .map_err(|error| BackendError::new(format!("{error}")))?,
-        ),
+        tcp_server_address: Some(tcp_server_address),
         nodelay: true,
     };
-    let kanata = Kanata::new_arc(&args).map_err(|error| BackendError::new(format!("{error:?}")))?;
+    let kanata = match Kanata::new_arc(&args) {
+        Ok(kanata) => kanata,
+        Err(error) => {
+            let message = format!("embedded kanata rejected its configuration: {error:?}");
+            let _ = ready.send(Err(message.clone()));
+            return Err(BackendError::new(message));
+        }
+    };
 
-    let (tx, rx) = std::sync::mpsc::sync_channel(100);
-    let mut server = TcpServer::new(tcp_address, tx.clone());
-    server.start(kanata.clone());
-    let (notification_tx, notification_rx) = std::sync::mpsc::sync_channel(100);
+    let (tx, rx) = sync_channel(100);
+    let mut server = TcpServer::new(address, tx.clone());
+    // `TcpServer::start` panics if the loopback port cannot be bound. Catch
+    // it here so a failed bind becomes a backend error instead of killing
+    // the engine thread after the app has already reported success.
+    if catch_unwind(AssertUnwindSafe(|| server.start(kanata.clone()))).is_err() {
+        let message = format!("embedded kanata could not bind loopback port {port}");
+        let _ = ready.send(Err(message.clone()));
+        return Err(BackendError::new(message));
+    }
+
+    let (notification_tx, notification_rx) = sync_channel(100);
     Kanata::start_processing_loop(kanata.clone(), rx, Some(notification_tx), true);
     Kanata::start_notification_loop(notification_rx, server.connections);
 
     log::info!("embedded kanata started on {address}");
+    if ready.send(Ok(())).is_err() {
+        return Ok(());
+    }
+
     // Blocks this thread: installs the low-level keyboard hook and pumps
     // messages for it.
     Kanata::event_loop(kanata, tx).map_err(|error| BackendError::new(format!("{error:?}")))
 }
 
-/// Connect to the embedded server and relay layer-change notifications.
+/// Connect to the engine and relay layer-change notifications.
 ///
 /// Kanata broadcasts `LayerChange` to every connected client, so a plain
 /// persistent connection is all it takes; reconnect until the process exits.
-fn layer_monitor_loop(layer_events: &SyncSender<LayerEvent>) {
+fn layer_monitor_loop(port: u16, layer_events: &SyncSender<LayerEvent>) {
     let mut filter_attempted = false;
     loop {
-        let Ok(stream) = std::net::TcpStream::connect(("127.0.0.1", INTERNAL_PORT)) else {
+        let Ok(stream) = TcpStream::connect(("127.0.0.1", port)) else {
             // Kanata is not up (yet); quiet retry.
             std::thread::sleep(LAYER_MONITOR_RETRY);
             continue;
@@ -145,13 +229,127 @@ fn parse_layer_change(line: &str) -> Option<bool> {
 /// Materialise the generated config for `config` at the canonical path.
 fn write_config_file(config: &AppConfig) -> Result<PathBuf, BackendError> {
     let path = paths::data_dir()?.join("kanata.kbd");
-    std::fs::write(&path, generator::generate_config_text(config))?;
+    let temp = path.with_extension("kbd.tmp");
+    std::fs::write(&temp, generator::generate_config_text(config))?;
+    std::fs::rename(&temp, &path)?;
     Ok(path)
+}
+
+/// Configure the auto-repeat filter with the current layer keys.
+fn set_repeat_filter_keys(config: &AppConfig) {
+    let virtual_keys: Vec<u16> = [
+        config.left_click_key.as_str(),
+        config.middle_click_key.as_str(),
+        config.right_click_key.as_str(),
+    ]
+    .into_iter()
+    .filter_map(keys::code_to_vk)
+    .collect();
+    etp_ffi::repeat_filter::set_keys(&virtual_keys);
+}
+
+/// Connect to the control channel, retrying while the engine finishes
+/// starting.
+fn connect_control(port: u16) -> Result<TcpStream, BackendError> {
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    let deadline = Instant::now() + CONTROL_CONNECT_TIMEOUT;
+    loop {
+        match TcpStream::connect_timeout(&address, Duration::from_millis(250)) {
+            Ok(stream) => return Ok(stream),
+            Err(error) if Instant::now() >= deadline => {
+                return Err(BackendError::new(format!(
+                    "kanata control channel is unavailable: {error}"
+                )));
+            }
+            Err(_) => std::thread::sleep(CONTROL_RETRY_INTERVAL),
+        }
+    }
+}
+
+/// Ask the engine to reload its configuration and wait for confirmation.
+fn send_reload(port: u16) -> Result<(), BackendError> {
+    let mut stream = connect_control(port)?;
+    stream.set_write_timeout(Some(CONTROL_IO_TIMEOUT))?;
+    stream.set_read_timeout(Some(CONTROL_IO_TIMEOUT))?;
+
+    let command = serde_json::json!({
+        "Reload": {
+            "wait": true,
+            "timeout_ms": RELOAD_WAIT_MS,
+        }
+    });
+    let mut encoded = command.to_string();
+    encoded.push('\n');
+    stream.write_all(encoded.as_bytes())?;
+
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let count = reader.read_line(&mut line)?;
+        if count == 0 {
+            return Err(BackendError::new(
+                "kanata closed the control channel before confirming the reload",
+            ));
+        }
+        match parse_reload_reply(line.trim())? {
+            ReloadReply::Pending => {}
+            ReloadReply::Done => return Ok(()),
+        }
+    }
+}
+
+/// One parsed control-channel line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ReloadReply {
+    /// A notification or acceptance; keep reading.
+    Pending,
+    /// A successful reload result.
+    Done,
+}
+
+/// Interpret one control-channel line.
+///
+/// Kanata sends its `Ok` acknowledgement first and then a `ReloadResult`.
+/// Layer-change notifications may arrive in between, so unknown messages are
+/// ignored rather than treated as failures.
+fn parse_reload_reply(line: &str) -> Result<ReloadReply, BackendError> {
+    let value: serde_json::Value = serde_json::from_str(line)
+        .map_err(|error| BackendError::new(format!("invalid kanata reply: {error}")))?;
+
+    if let Some(status) = value.get("status").and_then(serde_json::Value::as_str) {
+        if status == "Ok" {
+            return Ok(ReloadReply::Pending);
+        }
+        let message = value
+            .get("msg")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unknown control-channel error");
+        return Err(BackendError::new(format!(
+            "kanata rejected the reload: {message}"
+        )));
+    }
+
+    if let Some(result) = value.get("ReloadResult") {
+        let ok = result
+            .get("ok")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let timeout = result.get("timeout_ms").and_then(serde_json::Value::as_u64);
+        if !ok || timeout.is_some() {
+            return Err(BackendError::new(
+                "kanata did not finish reloading its configuration",
+            ));
+        }
+        return Ok(ReloadReply::Done);
+    }
+
+    Ok(ReloadReply::Pending)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse_layer_change;
+    use super::{ReloadReply, parse_layer_change, parse_reload_reply};
 
     #[test]
     fn layer_change_is_parsed() {
@@ -165,5 +363,28 @@ mod tests {
         );
         assert_eq!(parse_layer_change("not json"), None);
         assert_eq!(parse_layer_change(r#"{"Other":{}}"#), None);
+    }
+
+    #[test]
+    fn reload_reply_is_acknowledged_before_completion() {
+        assert_eq!(
+            parse_reload_reply(r#"{"status":"Ok"}"#).ok(),
+            Some(ReloadReply::Pending)
+        );
+        assert_eq!(
+            parse_reload_reply(r#"{"ReloadResult":{"ok":true}}"#).ok(),
+            Some(ReloadReply::Done)
+        );
+    }
+
+    #[test]
+    fn reload_notifications_and_failures_are_handled() {
+        assert_eq!(
+            parse_reload_reply(r#"{"LayerChange":{"new":"mouse"}}"#).ok(),
+            Some(ReloadReply::Pending)
+        );
+        assert!(parse_reload_reply(r#"{"ReloadResult":{"ok":false}}"#).is_err());
+        assert!(parse_reload_reply(r#"{"ReloadResult":{"ok":true,"timeout_ms":3000}}"#).is_err());
+        assert!(parse_reload_reply(r#"{"status":"Error","msg":"bad"}"#).is_err());
     }
 }

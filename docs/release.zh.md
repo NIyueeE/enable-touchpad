@@ -9,21 +9,23 @@ just tag                 # 发布审查,然后创建本地 vX.Y.Z 标签
 git push origin vX.Y.Z   # 这才是真正的发布动作
 ```
 
-`just tag` 从 `Cargo.toml` 读取版本,运行 `githooks/pre-tag`,只有审查通过才
-创建 annotated 标签。如果你手工创建标签,`githooks/pre-push` 仍会对每个
-`v*` 标签运行审查,`.github/workflows/release.yml` 也会在远端重新校验同一组
-约束。
+`just tag` 从 `Cargo.toml` 的 `[workspace.package]` 读取 workspace 版本,运行
+`githooks/pre-tag`,只有审查通过才创建 annotated 标签。产品包在
+`app/Cargo.toml`,继承该版本;它的名字就是二进制名。如果你手工创建标签,
+`githooks/pre-push` 仍会对每个 `v*` 标签运行审查,
+`.github/workflows/release.yml` 也会在远端重新校验同一组约束。
 
 标签应指向包含最终发布状态的 commit。标签之后推送的文档 commit 不属于该
 release。
 
 发布目标写在 `.github/targets.json`:Linux x86_64 与 arm64(静态 musl)、
-macOS arm64 与 x86_64、Windows x86_64。二进制名来自 `Cargo.toml`;release
-与 test-build 工作流都从那里读取。
+macOS arm64 与 x86_64、Windows x86_64。产品包与二进制名来自
+`app/Cargo.toml`;release、SBOM 与 test-build 工作流都从那里读取。
 
-只有 Windows x86_64 归档包含可用的触摸板后端。Linux 与 macOS 归档以及
-GHCR 镜像运行的是同一个二进制的占位分支,会报告该平台没有后端。保留完整
-五目标矩阵是为了继续验证共享模板流水线,直到这些适配器出现。
+只有 Windows x86_64 归档包含 Tauri 应用。Linux 与 macOS 归档以及 GHCR 镜像
+运行的是同一个包的占位分支,会报告该平台没有后端。保留完整五目标矩阵是为了
+继续验证共享模板流水线,直到这些适配器出现。前端只在 Windows 构建并嵌入;
+其他目标不含 Tauri 依赖。
 
 ## 标签审查
 
@@ -34,7 +36,7 @@ GHCR 镜像运行的是同一个二进制的占位分支,会报告该平台没�
 
 | 检查 | 拒绝什么 |
 |------|----------|
-| 标签名 ↔ `Cargo.toml` 版本;`Cargo.lock` 同步 | 标签声明的版本与代码不一致 |
+| 标签名 ↔ `[workspace.package]` 版本;产品继承 `version.workspace = true`;`Cargo.lock` 同步 | 标签声明的版本与产品不一致 |
 | `CHANGELOG.md` 里恰好一个带日期的 `## [x.y.z] - YYYY-MM-DD` 小节、有正文、`[Unreleased]` 为空 | 缺失、重复、无日期或为空的小节 |
 | 工作树干净、标签不存在(仅本地 `just tag`) | 会漏掉未提交状态的标签,或已经存在的标签 |
 | 人工清单 | 没有机械检查,由人/agent 审阅 changelog、docs 和 `just check` 结果 |
@@ -48,7 +50,7 @@ GHCR 镜像运行的是同一个二进制的占位分支,会报告该平台没�
 
 Linux 发布归档从静态 musl 二进制构建,因此不依赖 runner 的 glibc。发布还会
 用同一个静态 musl target 构建 `linux/amd64` 镜像。`just image` 是本地、CI 和
-release 镜像 job 共用的 recipe:构建 musl 二进制、构建 scratch 镜像、做
+release 镜像 job 共用的 recipe:构建 musl 产品占位、构建 scratch 镜像、做
 smoke test。[Containerfile](../Containerfile) 是镜像配方;构建上下文只包含
 `bin/amd64` 下的二进制和这个文件。CI 在每次代码改动上运行 `just image`,
 所以坏掉的 Containerfile 会在发布前暴露。
@@ -69,8 +71,9 @@ Release 会保持 draft。
 
 `.github/workflows/test-build.yml` 可以为任意 commit 构建测试产物。在 Actions
 页手动触发(**Test build → Run workflow**),选择 `ref`(完整 commit SHA、
-分支或标签)和 `targets`(`linux`、`macos`、`windows`)。产物保留 7 天,
-绝不会作为 Release 发布。发布仍然由标签驱动。
+分支或标签)和 `targets`(`linux`、`macos`、`windows`)。Windows 构建会先安装
+Node/pnpm 并构建 Vite 前端,再编译 Tauri 应用。产物保留 7 天,绝不会作为
+Release 发布。发布仍然由标签驱动。
 
 ## 注意事项
 
@@ -79,13 +82,17 @@ Release 会保持 draft。
   `## [x.y.z] - YYYY-MM-DD` 小节。只有恰好一个带日期且有正文的小节,并且
   `[Unreleased]` 为空时,发布才会继续。重复的空小节会发布空说明,所以检查
   要求恰好一个小节。
-- 标签必须与 `Cargo.toml` 一致。`githooks/pre-tag` 在本地检查,
-  `release.yml` 在标签上再检查一次;`Cargo.toml` 里的版本是唯一来源。
+- 标签必须与 workspace 版本一致。`githooks/pre-tag` 在本地检查,
+  `release.yml` 在标签上再检查一次;`[workspace.package]` 里的版本是唯一来源,
+  `app/Cargo.toml` 继承它。
 - 发布归档与镜像使用调优后的 release profile。Linux 是
   `x86_64-unknown-linux-musl`,macOS 是 `aarch64-apple-darwin`,Windows 是
   `x86_64-pc-windows-msvc`。所有二进制都用 `--locked` 和
   `[profile.release]` 设置(thin LTO、单 codegen unit、`panic=abort`、strip
   symbols)构建。
+- Windows 上传 job 构建前端产物,并把 `manifest-path: app/Cargo.toml` 传给
+  上传 action。SBOM job 用 `--target all` 为产品生成 `app/sbom.cdx.json`,
+  上传为 release 的 `sbom.cdx.json`。
 - 发布是 draft 优先。打标签先创建 draft release;二进制、SHA-256 校验和与
   容器镜像都挂在 draft 上,最后才由 `publish` job 公开发布。平台或镜像失败
   只会留下 draft,不会出现残缺的公开 release。
@@ -95,8 +102,9 @@ Release 会保持 draft。
 - 权限按 job 分配。发布 job 需要 `contents: write`;镜像 job 需要
   `packages: write`;preflight job 只读。attestation job 需要
   `id-token: write` 与 `attestations: write`。
-- SBOM job 用 CycloneDX 生成 `sbom.cdx.json`,并上传到 draft。attestation
-  job 下载全部发布产物,为归档、校验和与 SBOM 生成 GitHub build provenance。
+- SBOM job 用 CycloneDX 为所有目标生成 `app/sbom.cdx.json` 并上传到 draft。
+  attestation job 下载全部发布产物,为归档、校验和与 SBOM 生成 GitHub build
+  provenance。
 - `publish` job 在 release environment(名为 `release`)中运行。该
   environment 要求人工批准后才能公开 release;在仓库设置里调整 reviewer
   列表。job 开始前,draft 与所有产物已经就绪。

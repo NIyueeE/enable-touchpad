@@ -34,6 +34,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       bin: ${{ steps.plan.outputs.bin }}
+      package: ${{ steps.plan.outputs.package }}
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -44,8 +45,9 @@ jobs:
           REQUESTED: ${{ inputs.targets }}
         run: |
           set -euo pipefail
-          bin="$(sed -n 's/^name = "\([^"]*\)"/\1/p' Cargo.toml | head -1)"
-          [ -n "$bin" ] || { echo "::error::Cargo.toml has no package name"; exit 1; }
+          bin="$(sed -n 's/^name = "\([^"]*\)"/\1/p' app/Cargo.toml | head -1)"
+          [ -n "$bin" ] || { echo "::error::app/Cargo.toml has no package name"; exit 1; }
+          package="$bin"
           matrix="$(jq -c --arg requested "$REQUESTED" '
             ($requested | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))) as $groups
             | [.[] | select(.test_build == true) | select(.group as $g | $groups | index($g))]
@@ -56,8 +58,11 @@ jobs:
             echo "::error::no target matched '$REQUESTED'; use linux, macos, windows"
             exit 1
           fi
-          echo "bin=$bin" >> "$GITHUB_OUTPUT"
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          {
+            echo "bin=$bin"
+            echo "package=$package"
+            echo "matrix=$matrix"
+          } >> "$GITHUB_OUTPUT"
           echo "planned $count target(s): $matrix"
 
   build:
@@ -78,6 +83,14 @@ jobs:
           targets: ${{ matrix.target }}
           cache-key: ${{ matrix.target }}
 
+      - uses: ./.github/actions/frontend-setup
+        if: matrix.group == 'windows'
+
+      - name: Build frontend for the Windows app
+        if: matrix.group == 'windows'
+        shell: bash
+        run: pnpm --dir app/ui run build
+
       - name: Install musl tools
         if: matrix.musl
         run: sudo apt-get update && sudo apt-get install -y musl-tools
@@ -86,7 +99,8 @@ jobs:
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
-        run: cargo build --release --locked --target "$TARGET"
+          PACKAGE: ${{ needs.plan.outputs.package }}
+        run: cargo build --release --locked -p "$PACKAGE" --target "$TARGET"
 
       - name: Upload test artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

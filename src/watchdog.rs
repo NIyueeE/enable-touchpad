@@ -4,11 +4,16 @@
 //! keeps the desired touchpad state in sync with that layer: on while the
 //! layer is held, off otherwise. All policy lives here; the platform-specific
 //! mechanism stays behind [`Touchpad`].
+//!
+//! The tray's master switch maps to a `managed` flag. When it is off, the
+//! watchdog leaves the touchpad to Windows. Turning it off while the layer
+//! is held still performs a bounded final "off" cleanup so the touchpad
+//! cannot be stranded on with nobody left to correct it.
 
 use crate::touchpad::{SyncOutcome, Touchpad};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// How often the watchdog samples the touchpad state.
@@ -19,34 +24,66 @@ const SETTLE_MS: u64 = 400;
 const FAILURE_BACKOFF_THRESHOLD: u8 = 3;
 /// How long idle corrections are paused after repeated failures.
 const FAILURE_BACKOFF_MS: u64 = 60_000;
+/// Bound on the final off cleanup when the feature is disabled.
+const DISABLE_CLEANUP_TIMEOUT_MS: u64 = 2_500;
+
+/// Result of one desired-state attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SyncAttempt {
+    /// The touchpad already had the desired state.
+    InSync,
+    /// A correction was sent; it has not been verified yet.
+    Corrected,
+    /// The touchpad query is unavailable on this machine.
+    Unsupported,
+    /// The correction failed to reach the touchpad.
+    Failed,
+    /// The settle guard or failure backoff skipped this attempt.
+    Deferred,
+    /// The watchdog is unmanaged.
+    Disabled,
+}
 
 /// Desired-state watchdog for one [`Touchpad`].
 pub struct Watchdog<T: Touchpad> {
     touchpad: T,
+    managed: AtomicBool,
     layer_active: AtomicBool,
     last_attempt_ms: AtomicU64,
     consecutive_failures: AtomicU8,
     backoff_until_ms: AtomicU64,
     unavailable: AtomicBool,
+    stop: AtomicBool,
+    /// Serialises state changes with `Touchpad::sync`; without this an
+    /// unmanage could race a stale layer transition and turn the touchpad
+    /// back on after the master switch went off.
+    sync_lock: Mutex<()>,
 }
 
 impl<T: Touchpad> Watchdog<T> {
-    /// Create a watchdog with the layer initially inactive.
-    pub fn new(touchpad: T) -> Self {
+    /// Create a watchdog, optionally managing the touchpad immediately.
+    pub fn new(touchpad: T, managed: bool) -> Self {
         Self {
             touchpad,
+            managed: AtomicBool::new(managed),
             layer_active: AtomicBool::new(false),
             last_attempt_ms: AtomicU64::new(0),
             consecutive_failures: AtomicU8::new(0),
             backoff_until_ms: AtomicU64::new(0),
             unavailable: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            sync_lock: Mutex::new(()),
         }
     }
 
     /// Report that the touchpad layer became active or inactive.
     pub fn set_layer_active(&self, active: bool) {
+        let _guard = self.lock_sync();
+        if !self.managed.load(Ordering::Relaxed) {
+            return;
+        }
         self.layer_active.store(active, Ordering::Relaxed);
-        self.sync_desired(false);
+        self.sync_locked(false);
     }
 
     /// Enforce the current desired state immediately.
@@ -54,64 +91,143 @@ impl<T: Touchpad> Watchdog<T> {
     /// This is also what the watchdog loop does when it starts, so the
     /// touchpad is turned off at startup rather than after the first interval.
     pub fn enforce_now(&self) {
-        self.sync_desired(false);
+        let _guard = self.lock_sync();
+        self.sync_locked(false);
+    }
+
+    /// Turn the feature's touchpad management on or off.
+    ///
+    /// Enabling enforces "off" until the layer is held. Disabling first
+    /// verifies that the touchpad is off (with a bounded wait for a recent
+    /// correction to settle), then leaves it to Windows. This is idempotent.
+    pub fn set_managed(&self, managed: bool) {
+        let _guard = self.lock_sync();
+        if self.managed.load(Ordering::Relaxed) == managed {
+            return;
+        }
+        if managed {
+            self.managed.store(true, Ordering::Relaxed);
+            self.layer_active.store(false, Ordering::Relaxed);
+            self.consecutive_failures.store(0, Ordering::Relaxed);
+            self.backoff_until_ms.store(0, Ordering::Relaxed);
+            self.sync_locked(false);
+        } else {
+            self.layer_active.store(false, Ordering::Relaxed);
+            self.cleanup_off_locked();
+            self.managed.store(false, Ordering::Relaxed);
+        }
+    }
+
+    /// Stop the watchdog loop after the current wait.
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the touchpad state query is still usable.
+    #[must_use]
+    pub fn touchpad_available(&self) -> bool {
+        !self.unavailable.load(Ordering::Relaxed)
     }
 
     /// Run the watchdog on the current thread.
     ///
     /// Layer events arrive immediately; the periodic tick keeps the touchpad
-    /// off outside the layer and corrects state drift.
+    /// off outside the layer and corrects state drift. The loop exits after
+    /// [`Watchdog::stop`] is set.
     pub fn run(&self, layer_events: &Receiver<bool>) {
         self.enforce_now();
-        loop {
+        while !self.stop.load(Ordering::Relaxed) {
             match layer_events.recv_timeout(WATCHDOG_INTERVAL) {
                 Ok(active) => self.set_layer_active(active),
-                Err(RecvTimeoutError::Timeout) => self.sync_desired(true),
+                Err(RecvTimeoutError::Timeout) => {
+                    let _guard = self.lock_sync();
+                    self.sync_locked(true);
+                }
                 Err(RecvTimeoutError::Disconnected) => {
                     // The engine died, so the layer can no longer be active.
                     // Force the safe off state and avoid a busy loop:
                     // `recv_timeout` returns Disconnected immediately once
                     // the sender is gone.
-                    self.layer_active.store(false, Ordering::Relaxed);
-                    self.sync_desired(false);
+                    self.set_layer_active(false);
                     std::thread::sleep(WATCHDOG_INTERVAL);
                 }
             }
         }
     }
 
-    /// Apply the desired state, guarding against stale post-tap reads and,
-    /// for periodic ticks, against a failure backoff.
-    fn sync_desired(&self, respect_backoff: bool) {
+    /// Try the final off cleanup while the watchdog still counts as managed.
+    ///
+    /// The settle guard is respected: a touchpad state read immediately
+    /// after our own toggle can be stale, and acting on it would invert the
+    /// state again.
+    fn cleanup_off_locked(&self) {
+        let deadline = now_ms().saturating_add(DISABLE_CLEANUP_TIMEOUT_MS);
+        loop {
+            if self.unavailable.load(Ordering::Relaxed) || now_ms() >= deadline {
+                return;
+            }
+            match self.sync_locked(false) {
+                SyncAttempt::InSync | SyncAttempt::Unsupported | SyncAttempt::Disabled => return,
+                SyncAttempt::Corrected | SyncAttempt::Deferred => {
+                    // A correction needs SETTLE_MS before it can be verified;
+                    // a deferral is the same wait. Loop and re-check.
+                    if now_ms() >= deadline {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                SyncAttempt::Failed => {
+                    if now_ms() >= deadline {
+                        log::warn!(
+                            "touchpad could not be confirmed off while disabling; \
+                             handing it back to Windows unconverted"
+                        );
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            }
+        }
+    }
+
+    /// Apply one desired-state attempt. The caller must hold `sync_lock`.
+    fn sync_locked(&self, respect_backoff: bool) -> SyncAttempt {
+        if !self.managed.load(Ordering::Relaxed) {
+            return SyncAttempt::Disabled;
+        }
         if self.unavailable.load(Ordering::Relaxed) {
-            return;
+            return SyncAttempt::Unsupported;
         }
         let now = now_ms();
         if respect_backoff && now < self.backoff_until_ms.load(Ordering::Relaxed) {
-            return;
+            return SyncAttempt::Deferred;
         }
         if now.saturating_sub(self.last_attempt_ms.load(Ordering::Relaxed)) < SETTLE_MS {
-            return;
+            return SyncAttempt::Deferred;
         }
         let desired = self.layer_active.load(Ordering::Relaxed);
         match self.touchpad.sync(desired) {
             Ok(SyncOutcome::InSync) => {
                 self.consecutive_failures.store(0, Ordering::Relaxed);
+                SyncAttempt::InSync
             }
             Ok(SyncOutcome::Corrected) => {
                 self.record_attempt(now);
                 log::info!("touchpad state corrected to on={desired}");
                 self.record_failure(now);
+                SyncAttempt::Corrected
             }
             Ok(SyncOutcome::Unsupported) => {
                 if !self.unavailable.swap(true, Ordering::Relaxed) {
                     log::warn!("touchpad control unavailable on this system; watchdog disabled");
                 }
+                SyncAttempt::Unsupported
             }
             Err(error) => {
                 self.record_attempt(now);
                 log::error!("touchpad sync failed: {error}");
                 self.record_failure(now);
+                SyncAttempt::Failed
             }
         }
     }
@@ -131,6 +247,15 @@ impl<T: Touchpad> Watchdog<T> {
                  pausing idle retries for 60s"
             );
         }
+    }
+
+    fn lock_sync(&self) -> std::sync::MutexGuard<'_, ()> {
+        // A panic in a touchpad sync must not make the watchdog permanently
+        // unusable; the touchpad calls return Results and the remaining state
+        // is safe to inspect.
+        self.sync_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -174,13 +299,21 @@ mod tests {
         }
     }
 
+    fn mock(outcome: SyncOutcome) -> (Watchdog<MockTouchpad>, Arc<Mutex<Vec<bool>>>) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let watchdog = Watchdog::new(
+            MockTouchpad {
+                calls: Arc::clone(&calls),
+                outcome,
+            },
+            true,
+        );
+        (watchdog, calls)
+    }
+
     #[test]
     fn layer_state_drives_desired_touchpad_state() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let watchdog = Watchdog::new(MockTouchpad {
-            calls: Arc::clone(&calls),
-            outcome: SyncOutcome::InSync,
-        });
+        let (watchdog, calls) = mock(SyncOutcome::InSync);
         watchdog.enforce_now();
         watchdog.set_layer_active(true);
         watchdog.set_layer_active(false);
@@ -188,5 +321,67 @@ mod tests {
             panic!("mock call log poisoned");
         };
         assert_eq!(*calls, [false, true, false]);
+    }
+
+    #[test]
+    fn unmanaged_watchdog_leaves_the_touchpad_alone() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let watchdog = Watchdog::new(
+            MockTouchpad {
+                calls: Arc::clone(&calls),
+                outcome: SyncOutcome::InSync,
+            },
+            false,
+        );
+        watchdog.enforce_now();
+        watchdog.set_layer_active(true);
+        watchdog.set_layer_active(false);
+        let Ok(calls) = calls.lock() else {
+            panic!("mock call log poisoned");
+        };
+        assert!(calls.is_empty());
+    }
+
+    #[test]
+    fn disabling_performs_a_final_off_check() {
+        let (watchdog, calls) = mock(SyncOutcome::InSync);
+        watchdog.set_managed(false);
+        watchdog.set_layer_active(true);
+        watchdog.enforce_now();
+        let Ok(calls) = calls.lock() else {
+            panic!("mock call log poisoned");
+        };
+        assert_eq!(*calls, [false]);
+    }
+
+    #[test]
+    fn enabling_enforces_off_before_the_layer_is_used() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let watchdog = Watchdog::new(
+            MockTouchpad {
+                calls: Arc::clone(&calls),
+                outcome: SyncOutcome::InSync,
+            },
+            false,
+        );
+        watchdog.set_managed(true);
+        let Ok(calls) = calls.lock() else {
+            panic!("mock call log poisoned");
+        };
+        assert_eq!(*calls, [false]);
+    }
+
+    #[test]
+    fn stop_is_observable() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let watchdog = Watchdog::new(
+            MockTouchpad {
+                calls,
+                outcome: SyncOutcome::InSync,
+            },
+            true,
+        );
+        watchdog.stop();
+        let _ = watchdog.touchpad_available();
     }
 }

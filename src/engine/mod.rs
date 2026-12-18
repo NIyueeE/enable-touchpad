@@ -11,9 +11,9 @@ mod unsupported;
 mod windows;
 
 #[cfg(not(windows))]
-pub use unsupported::start_engine;
+pub use unsupported::{Engine, start_engine};
 #[cfg(windows)]
-pub use windows::start_engine;
+pub use windows::{Engine, start_engine};
 
 /// `true` when the mouse layer became active, `false` when it was left.
 pub type LayerEvent = bool;

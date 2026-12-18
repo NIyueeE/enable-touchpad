@@ -5,8 +5,9 @@
 # (githooks/pre-tag) runs for it, and a tag-only push stops there — the tagged
 # commit's heavy gates ran when its branch was pushed, and re-running them
 # would make the release depend on the local machine and its flakes.
-# A docs-only branch push skips the Rust gates and runs the docs check (the
-# same split githooks/pre-commit and CI make).
+# A docs-only branch push skips the Rust and frontend gates and runs the docs
+# check (the same split githooks/pre-commit and CI make). Frontend tests and the npm
+# advisory audit ride with the Rust heavy gates.
 # Fast gates live in githooks/pre-commit.
 # Activate via: git config core.hooksPath githooks   (or: just setup)
 set -euo pipefail
@@ -63,7 +64,7 @@ if [ "$tag_pushed" -eq 1 ] && [ "$branch_pushed" -eq 0 ]; then
 fi
 
 if [ "$pushed_any" -eq 1 ] && [ "$tag_pushed" -eq 0 ] && [ "$docs_only" -eq 1 ]; then
-  echo "==> docs-only push: skipping audit / deny / test"
+  echo "==> docs-only push: skipping audit / deny / frontend / tests"
   echo "==> docs alignment (githooks/check-docs)"
   githooks/check-docs
   echo "pre-push checks passed (docs-only)"
@@ -76,7 +77,13 @@ cargo audit
 echo "==> cargo deny (licenses / bans / advisories policy)"
 cargo deny check
 
+echo "==> pnpm audit (frontend security advisories)"
+pnpm --dir app/ui audit --audit-level high
+
+echo "==> frontend tests"
+pnpm --dir app/ui run test
+
 echo "==> cargo test"
-cargo test --quiet
+cargo test --quiet --workspace
 
 echo "pre-push checks passed"

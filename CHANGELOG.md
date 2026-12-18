@@ -7,45 +7,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Tauri 2 tray app** — a separate product crate with exactly three tray
+  items: Enable, Settings, and Quit. Left-clicking the tray icon opens the
+  settings window; a second launch focuses the running window. The persisted
+  Enable switch controls the whole feature; the tray icon dims while paused.
+  Quit safely releases the touchpad and stops the watchdog.
+- **Redesigned settings window** — Svelte 5, TypeScript and Vite with no UI
+  component library: hold-delay stepper and range gauge, press-to-capture key
+  bindings, inline validation, live save, keyboard-accessible controls, and
+  paused/unavailable/fatal backend states. Closing the window hides it to the
+  tray.
+- **Runtime backend API** — `Backend::start`, `status`, `settings`,
+  `set_feature_enabled`, `apply_settings` and `shutdown`. Settings persist
+  atomically and hot-apply through a confirmed kanata TCP reload without a
+  restart. The engine chooses a fresh loopback control port per instance and
+  waits for its control channel to come up.
+- **Managed watchdog state** — the master switch restores a managed/unmanaged
+  policy, with a bounded, settle-aware final off check so disabling while the
+  layer is held cannot strand the touchpad on.
+- **Strict frontend gates** — Node/pnpm setup action, TypeScript strictness
+  (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`),
+  ESLint `strictTypeChecked` + `eslint-plugin-svelte`, `svelte-check`,
+  Prettier, Vitest, `pnpm audit`, and CI checks for the Windows Tauri code.
+- **Windows console guard** — the app gives itself a hidden console before
+  kanata's hook starts, avoiding an upstream `AttachConsole` panic when a
+  GUI-subsystem build is launched from PowerShell or cmd.
+
 ### Changed
 
-- **Migrated to the current rust-agents-template infrastructure**: shared CI
-  composite actions, a five-target release matrix, draft-first releases with
-  SBOM and build attestations, a GHCR image, the docs-only gate path, the
-  pre-tag release review, the scheduled security workflow, and the tuned
-  release profile.
-- **Backend-only build**: the headless binary loads `config.json` (writing
-  defaults on first run), starts the embedded kanata engine, installs the
-  auto-repeat filter and runs the touchpad watchdog. A `--version` flag was
-  added for the template's binary smoke test.
-- **Tap/hold CapsLock**: a quick tap toggles Caps Lock normally; holding past
-  the new configurable `hold_delay_ms` enters the touchpad layer, where the
-  three configured keys emit left, middle and right clicks. The generator
-  uses kanata's `tap-hold-press` action; the old layer-inside-CapsLock action
-  and master switch were removed.
-- **Narrowed the platform abstraction to touchpad control**: `Touchpad::sync`
-  is the only platform seam, selected at compile time. `etp-core` and
-  `etp-platform` were folded into the root library; the workspace is now the
-  root package plus the Windows-only `etp-ffi` crate.
-- **Headless lifecycle fixes**: the auto-repeat filter is installed lazily
-  after kanata's hook on its own message-pumping thread; single-instance
-  protection uses a portable OS file lock; Win32 primitives use
-  `windows-sys`; the watchdog enforces off immediately at startup and no
-  longer has a managed/unmanaged master-switch state.
-- Non-Windows targets still compile a stub, now reporting that the touchpad
-  backend is Windows 11-only; the five-target release matrix keeps shipping
-  those stubs.
-- Retained the icon/logo assets and the Windows executable icon resource.
+- **Tap/hold `CapsLock`** — a quick tap toggles Caps Lock; holding past
+  `hold_delay_ms` opens the mouse layer where the three configured keys emit
+  left, middle and right clicks. The switch is back and persisted as
+  `feature_enabled`; when off, `CapsLock` and the click keys behave normally
+  and the touchpad belongs to Windows.
+- **Workspace shape** — the backend is the root library package
+  `enable-touchpad-backend`, the product is the Tauri package
+  `enable-touchpad` under `app/`, and `etp-ffi` remains the only unsafe
+  boundary. Shared metadata and the version live in `[workspace.package]`;
+  Tauri dependencies exist only on Windows, so other targets build the app
+  stub.
+- **Template infrastructure** — shared CI actions, the five-target release
+  matrix, draft-first releases with SBOM and attestations, the GHCR image,
+  docs-only path, pre-tag review, weekly security checks and the tuned
+  release profile. The Windows archive now contains the Tauri app; Linux and
+  macOS remain diagnostic stubs.
+- **Config and release data** — `feature_enabled` is back in `config.json`;
+  the old `capslock_key` field is still ignored. Release/test-build package
+  and binary names come from `app/Cargo.toml`, while the release version is
+  the shared workspace version.
+- **Input engine and safety** — dynamic loopback control port, confirmed
+  reload responses, atomic generated-config writes, and the repeat filter
+  still installed lazily after kanata's hook.
+- **Icons and assets** — `assets/icon.ico`, `icon_16.png` and `icon_32.png` now
+  feed the Tauri Windows resource, settings window and tray; the previous icon
+  resources in the root build script were removed.
 
 ### Removed
 
 - The Dioxus desktop settings window, tray icon and menu, main-thread door,
-  and cursor badge, together with their dependencies. The frontend technology
-  and framework will be reconsidered separately.
-- The `feature_enabled` and `capslock_key` config fields, the broad `Platform`
-  trait, the `etp-core` and `etp-platform` crates, the named-mutex instance
-  lock and the legacy blind-toggle fallback when the touchpad state query is
-  unavailable.
+  cursor badge and their dependencies; they are replaced by the Tauri shell.
+- The `capslock_key` config field, the broad `Platform` trait, the `etp-core`
+  and `etp-platform` crates, the named-mutex instance lock and the legacy
+  blind-toggle fallback.
+- The root headless binary, root `build.rs` and `tests/cli.rs`; the product
+  entry point, icon resource and binary smoke test live in `app/`.
 
 ### Fixed
 

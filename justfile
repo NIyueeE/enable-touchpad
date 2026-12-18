@@ -19,28 +19,62 @@ setup:
             cargo install "$tool" --locked
         fi
     done
+    if ! command -v node >/dev/null 2>&1; then
+        echo "setup: Node.js 22.12 or newer is required for the Tauri UI" >&2
+        exit 1
+    fi
+    if ! command -v pnpm >/dev/null 2>&1; then
+        echo "setup: pnpm 11 is required (corepack enable pnpm)" >&2
+        exit 1
+    fi
+    echo "==> frontend dependencies"
+    pnpm --dir app/ui install --frozen-lockfile
     echo "setup complete"
 
 # Auto-fix formatting across the workspace.
 fmt:
     cargo fmt --all
+    pnpm --dir app/ui run format
+
+# Install the frontend dependencies exactly as locked.
+ui-install:
+    pnpm --dir app/ui install --frozen-lockfile
+
+# Strict frontend checks: svelte-check, ESLint, Prettier.
+ui-check:
+    pnpm --dir app/ui run check
+
+# Build the embedded frontend bundle consumed by the Windows app.
+ui-build:
+    pnpm --dir app/ui run build
+
+# Run the frontend unit tests.
+ui-test:
+    pnpm --dir app/ui run test
+
+# Run the product app with a freshly built frontend.
+run:
+    pnpm --dir app/ui run build
+    cargo run -p enable-touchpad
 
 # Run tests (cargo-nextest when installed, otherwise cargo test).
 test:
     #!/usr/bin/env bash
     set -euo pipefail
     cd "$(git rev-parse --show-toplevel)"
+    pnpm --dir app/ui run build
+    pnpm --dir app/ui run test
     if command -v cargo-nextest >/dev/null 2>&1; then
-        cargo nextest run
+        cargo nextest run --workspace
     else
-        cargo test
+        cargo test --workspace
     fi
 
 # Run only the release review (githooks/pre-tag) without creating a tag.
 tag-check:
     githooks/pre-tag
 
-# Release review + create the local annotated v* tag for Cargo.toml's version.
+# Release review + create the local annotated v* tag for the workspace version.
 # Pushing the tag is the deliberate release act — the review fires again inside
 # pre-push; see AGENTS.md §5 and docs/release.md.
 tag:
@@ -56,12 +90,16 @@ tag:
 verify:
     cargo fmt --all -- --check
     githooks/check-docs
-    cargo clippy --all-targets --all-features -- -D warnings
-    cargo test --locked
+    pnpm --dir app/ui run check
+    pnpm --dir app/ui run build
+    pnpm --dir app/ui run test
+    cargo clippy --workspace --all-targets --all-features -- -D warnings
+    cargo test --locked --workspace
 
 # Build the release profile (LTO/panic=abort/strip are exercised here).
 build-release:
-    cargo build --release --locked
+    pnpm --dir app/ui run build
+    cargo build --release --locked -p enable-touchpad
 
 # Build the static musl binary and the scratch GHCR image, then smoke-test it.
 # Linux only: requires musl-gcc (musl-tools) and docker or podman.
@@ -89,11 +127,11 @@ image:
         fi
     fi
 
-    package="$(sed -n 's/^name = "\([^"]*\)"/\1/p' Cargo.toml | head -1)"
+    package="$(sed -n 's/^name = "\([^"]*\)"/\1/p' app/Cargo.toml | head -1)"
     image="${IMAGE:-${package}:dev}"
 
     rustup target add x86_64-unknown-linux-musl
-    cargo build --release --locked --target x86_64-unknown-linux-musl
+    cargo build --release --locked -p "$package" --target x86_64-unknown-linux-musl
     mkdir -p bin/amd64
     cp "target/x86_64-unknown-linux-musl/release/${package}" bin/amd64/
 
@@ -104,15 +142,17 @@ image:
     "$engine" run --rm "$image" | grep -q 'no touchpad backend'
     echo "image ok: $image"
 
-# Dependency policy: unused dependencies + advisories/licenses. `just setup` installs the tools.
+# Dependency policy: unused dependencies + advisories/licenses in both ecosystems.
 deps:
     cargo machete
     cargo audit
     cargo deny check
+    pnpm --dir app/ui audit --audit-level high
 
 # Advisory-only freshness check; not part of the blocking chain.
 freshness:
     cargo outdated --root-deps-only
+    pnpm --dir app/ui outdated || true
 
 # Self-test the docs-alignment gate: a broken mirror must fail.
 docs-gate-selfcheck:

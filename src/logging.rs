@@ -5,19 +5,25 @@
 //! unavailable.
 
 use crate::paths;
+use std::path::PathBuf;
 
-/// Configure file logging. Failing to open the log file is not fatal: the
-/// backend still runs, just without a log.
-pub fn init() {
+/// Absolute path of the log file, or `None` when no directory is available.
+#[must_use]
+pub fn log_path() -> Option<PathBuf> {
     let directory = paths::data_dir().ok().or_else(|| {
         std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
     });
-    let Some(directory) = directory else {
+    directory.map(|directory| directory.join("enable-touchpad.log"))
+}
+
+/// Configure file logging. Failing to open the log file is not fatal: the
+/// backend still runs, just without a log.
+pub fn init() {
+    let Some(path) = log_path() else {
         return;
     };
-    let path = directory.join("enable-touchpad.log");
     let Ok(file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)

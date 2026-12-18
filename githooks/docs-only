@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Classify a change set: is every changed path a docs path?
 #
-# Reads paths (one per line) on stdin; exits 0 when all of them are markdown,
-# `docs/**` or `assets/**`, and 1 otherwise. The three patterns are exactly
-# ci.yml's truth source for "docs-only": the hooks and CI both call this
-# script, so they cannot disagree about what the shortcut means.
+# Reads paths (one per line) on stdin; exits 0 when all of them are markdown or
+# `docs/**`, and 1 otherwise. These two patterns are exactly ci.yml's truth
+# source for "docs-only": the hooks and CI both call this script, so they
+# cannot disagree about what the shortcut means.
 #
 # Callers (githooks/pre-commit, githooks/pre-push, ci.yml) use it to skip the
 # gates a docs-only change cannot move. The two gates it can move always run:
@@ -27,7 +27,7 @@ while IFS= read -r path; do
   [ -n "$path" ] || continue
   saw_path=1
   case "$path" in
-    *.md | docs/* | assets/*) ;;
+    *.md | docs/*) ;;
     *) docs_only=0 ;;
   esac
 done

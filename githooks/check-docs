@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Docs-alignment check: verify the modular docs (docs/ + README landing pages)
 # still describe the actual code (hook commands, lints, toolchain, edition,
-# justfile recipes, mirrors, CI, release).
+# justfile recipes, mirrors, frontend gates, CI, release).
 # Covers greppable invariants only; semantic alignment stays with the agent/human.
 set -euo pipefail
 
@@ -35,7 +35,7 @@ for hook in githooks/pre-commit githooks/pre-push githooks/pre-tag; do
     expect "[$hook] command documented in docs/checks.md: $cmd" docs/checks.md "$cmd"
     expect "[$hook] command documented in docs/checks.zh.md: $cmd" docs/checks.zh.md "$cmd"
   done < <(sed -e 's/[[:space:]]*#.*$//' "$hook" \
-             | grep -oE '(cargo [a-z-]+|githooks/[a-z-]+)' \
+             | grep -oE '(cargo [a-z-]+|githooks/[a-z-]+|pnpm --dir app/ui (run [a-z-]+|audit --audit-level high))' \
              | sort -u)
 done
 
@@ -61,16 +61,16 @@ for doc in docs/checks.md docs/checks.zh.md; do
              /^## / { in_gate = ($0 ~ /pre-commit|pre-push|pre-tag/); next }
              in_gate { print }
            ' "$doc" \
-             | grep -oE "\`(cargo [a-z-]+|githooks/[a-z-]+)[^\`]*\`" \
+             | grep -oE "\`(cargo [a-z-]+|githooks/[a-z-]+|pnpm --dir app/ui (run [a-z-]+|audit --audit-level high))[^\`]*\`" \
              | tr -d '`' | sort -u)
 done
 
-# 2) every lint declared in Cargo.toml [lints] must be documented in the lint-policy docs
+# 2) every lint declared in the workspace lints must be documented in the lint-policy docs
 while IFS= read -r lint; do
   [ -n "$lint" ] || continue
   expect "lint documented: $lint" docs/lint-policy.md '`'"$lint"'`'
   expect "lint documented: $lint" docs/lint-policy.zh.md '`'"$lint"'`'
-done < <(awk '/^\[lints\./{f=1;next} /^\[/{f=0}
+done < <(awk '/^\[workspace\.lints\./{f=1;next} /^\[/{f=0}
               # comments are prose, not lint declarations: a `=` inside one
               # (e.g. a code sample) is not a lint level
               f && /=/ && $0 !~ /^[ \t]*#/ {
@@ -78,7 +78,9 @@ done < <(awk '/^\[lints\./{f=1;next} /^\[/{f=0}
               }' Cargo.toml)
 
 # 3) rustc edition
-edition=$(sed -n 's/^edition = "\(.*\)"/\1/p' Cargo.toml)
+edition=$(awk '/^\[workspace\.package\]/ { f = 1; next }
+              /^\[/ { f = 0 }
+              f && /^edition = / { gsub(/"/, "", $3); print $3; exit }' Cargo.toml)
 if [ -n "$edition" ]; then
   expect "edition documented: $edition" README.md "${edition} edition"
   expect "edition documented: $edition" README.zh.md "${edition} edition"
@@ -184,9 +186,12 @@ done < <(git ls-files 'docs/*.zh.md')
 if [ -f .github/workflows/ci.yml ]; then
   expect "CI uses the shared Rust setup" .github/workflows/ci.yml './.github/actions/rust-setup'
   expect "CI uses the shared Rust gates" .github/workflows/ci.yml './.github/actions/rust-gates'
+  expect "CI installs the frontend toolchain" .github/workflows/ci.yml './.github/actions/frontend-setup'
+  expect "CI builds the frontend" .github/workflows/ci.yml 'pnpm --dir app/ui run build'
   expect "CI scans the diff for secrets" .github/workflows/ci.yml 'githooks/check-secrets'
   expect "CI runs the docs gate" .github/workflows/ci.yml 'githooks/check-docs'
-  expect "CI runs platform tests" .github/workflows/ci.yml 'cargo test --locked'
+  expect "CI runs platform tests" .github/workflows/ci.yml 'cargo test --locked --workspace'
+  expect "CI runs strict Windows clippy" .github/workflows/ci.yml 'cargo clippy --workspace --all-targets --all-features -- -D warnings'
   expect "CI lints workflows" .github/workflows/ci.yml 'actionlint'
   expect "CI lints hooks" .github/workflows/ci.yml 'shellcheck -x githooks/* tests/check-docs.sh'
   expect "CI self-tests the docs gate" .github/workflows/ci.yml 'tests/check-docs.sh'
@@ -198,6 +203,13 @@ if [ -f .github/workflows/ci.yml ]; then
     expect "Rust gates install musl tools" .github/actions/rust-gates/action.yml 'musl-tools'
   else
     fail "shared Rust gates action missing"
+  fi
+  if [ -f .github/actions/frontend-setup/action.yml ]; then
+    expect "frontend setup uses pnpm" .github/actions/frontend-setup/action.yml 'pnpm/action-setup'
+    expect "frontend setup uses setup-node" .github/actions/frontend-setup/action.yml 'actions/setup-node'
+    expect "frontend setup installs the lockfile" .github/actions/frontend-setup/action.yml '--frozen-lockfile'
+  else
+    fail "shared frontend setup action missing"
   fi
 else
   echo "  FAIL  .github/workflows/ci.yml missing (README badge references it)" >&2
@@ -228,7 +240,12 @@ if [ -f Containerfile ]; then
   expect "release marks the latest release" .github/workflows/release.yml '--latest'
   expect "release verifies the tag" .github/workflows/release.yml '--verify-tag'
   expect "release plans from the target config" .github/workflows/release.yml '.github/targets.json'
+  expect "release reads the product manifest" .github/workflows/release.yml 'app/Cargo.toml'
+  expect "release installs the frontend" .github/workflows/release.yml './.github/actions/frontend-setup'
+  expect "release builds the frontend for Windows" .github/workflows/release.yml 'pnpm --dir app/ui run build'
   expect "release generates an SBOM" .github/workflows/release.yml 'cargo cyclonedx'
+  expect "release SBOM covers all targets" .github/workflows/release.yml '--target all'
+  expect "release uploads the product SBOM" .github/workflows/release.yml 'app/sbom.cdx.json'
   expect "release attests its assets" .github/workflows/release.yml 'attest-build-provenance'
   expect "publish has a protected environment" .github/workflows/release.yml 'environment:'
   expect "target config builds static Linux x86_64" .github/targets.json 'x86_64-unknown-linux-musl'
@@ -242,6 +259,8 @@ if [ -f Containerfile ]; then
   expect "release docs mention the release environment (zh)" docs/release.zh.md 'release environment'
   expect "release docs mention Containerfile" docs/release.md 'Containerfile'
   expect "release docs mention Containerfile (zh)" docs/release.zh.md 'Containerfile'
+  expect "release docs mention the product manifest" docs/release.md 'app/Cargo.toml'
+  expect "release docs mention the product manifest (zh)" docs/release.zh.md 'app/Cargo.toml'
   expect "release docs mention GHCR" docs/release.md 'GHCR'
   expect "release docs mention GHCR (zh)" docs/release.zh.md 'GHCR'
   expect "release docs mention just image" docs/release.md 'just image'
@@ -281,12 +300,39 @@ fi
 if [ -f .github/workflows/test-build.yml ]; then
   expect "test builds are manual (workflow_dispatch)" .github/workflows/test-build.yml 'workflow_dispatch'
   expect "test builds read the target config" .github/workflows/test-build.yml '.github/targets.json'
+  expect "test builds use the product manifest" .github/workflows/test-build.yml 'app/Cargo.toml'
+  expect "test builds install the frontend" .github/workflows/test-build.yml './.github/actions/frontend-setup'
   expect "test builds use the static Linux target" .github/targets.json 'x86_64-unknown-linux-musl'
   expect "test builds documented" docs/release.md 'test-build.yml'
   expect "test builds documented" docs/release.zh.md 'test-build.yml'
 else
   echo "  FAIL  .github/workflows/test-build.yml missing (see AGENTS.md §6)" >&2
   errors=$((errors + 1))
+fi
+
+# 11b) frontend gates: strict in the UI, wired into the hooks, and documented
+expect "frontend lint uses strict type-aware rules" app/ui/eslint.config.js 'strictTypeChecked'
+expect "frontend TypeScript is strict" app/ui/tsconfig.json '"strict": true'
+expect "pre-commit checks the frontend" githooks/pre-commit 'pnpm --dir app/ui run check'
+expect "pre-commit builds the frontend" githooks/pre-commit 'pnpm --dir app/ui run build'
+expect "pre-push tests the frontend" githooks/pre-push 'pnpm --dir app/ui run test'
+expect "pre-push audits frontend dependencies" githooks/pre-push 'pnpm --dir app/ui audit --audit-level high'
+expect "just verify checks the frontend" justfile 'pnpm --dir app/ui run check'
+expect "just verify tests the frontend" justfile 'pnpm --dir app/ui run test'
+expect "docs-only classifier covers markdown and docs" githooks/docs-only '*.md | docs/*) ;;'
+expect "frontend lint policy documented" docs/lint-policy.md 'strictTypeChecked'
+expect "frontend lint policy documented (zh)" docs/lint-policy.zh.md 'strictTypeChecked'
+expect "frontend lint policy names Svelte" docs/lint-policy.md 'Svelte'
+expect "frontend lint policy names Svelte (zh)" docs/lint-policy.zh.md 'Svelte'
+expect "frontend checks documented" docs/checks.md 'pnpm --dir app/ui run check'
+expect "frontend checks documented (zh)" docs/checks.zh.md 'pnpm --dir app/ui run check'
+expect "frontend dependency audit documented" docs/checks.md 'pnpm --dir app/ui audit --audit-level high'
+expect "frontend dependency audit documented (zh)" docs/checks.zh.md 'pnpm --dir app/ui audit --audit-level high'
+
+# 13b) scheduled security covers both dependency ecosystems
+if [ -f .github/workflows/security.yml ]; then
+  expect "scheduled security audits frontend packages" .github/workflows/security.yml 'pnpm --dir app/ui audit --audit-level high'
+  expect "scheduled security checks frontend freshness" .github/workflows/security.yml 'pnpm --dir app/ui outdated'
 fi
 
 # 12) HANDOFF.md: agent-facing state notes exist and are referenced

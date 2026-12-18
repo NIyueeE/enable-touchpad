@@ -14,7 +14,7 @@
 #
 # Usage:
 #   githooks/pre-tag [--tag vX.Y.Z] [--commit <sha>]
-#     --tag     tag name under review (default: v + Cargo.toml version)
+#     --tag     tag name under review (default: v + workspace package version)
 #     --commit  state under review (default: HEAD; pre-push passes the tag's
 #               commit, so re-pushing an old tag reviews that tag's state,
 #               not the working tree)
@@ -49,9 +49,14 @@ fail() { echo "  FAIL  $*" >&2; errors=$((errors + 1)); }
 
 manifest="$(at Cargo.toml)"
 version="$(printf '%s\n' "$manifest" | sed -n 's/^version = "\([^"]*\)"/\1/p' | head -1)"
-package="$(printf '%s\n' "$manifest" | sed -n 's/^name = "\([^"]*\)"/\1/p' | head -1)"
+product_manifest="$(at app/Cargo.toml)"
+package="$(printf '%s\n' "$product_manifest" | sed -n 's/^name = "\([^"]*\)"/\1/p' | head -1)"
 if [ -z "$version" ] || [ -z "$package" ]; then
-  echo "pre-tag: Cargo.toml at $commit has no package name/version" >&2
+  echo "pre-tag: Cargo.toml has no workspace version or app/Cargo.toml has no package name at $commit" >&2
+  exit 1
+fi
+if ! printf '%s\n' "$product_manifest" | grep -q '^version.workspace = true$'; then
+  echo "pre-tag: app/Cargo.toml must inherit the workspace package version" >&2
   exit 1
 fi
 [ -n "$tag" ] || tag="v${version}"
@@ -61,9 +66,9 @@ echo "==> release review: $tag ($short)"
 # --- version consistency ---------------------------------------------------
 echo "[version]"
 if [ "$tag" = "v${version}" ]; then
-  echo "  ok    tag name matches Cargo.toml version $version"
+  echo "  ok    tag name matches workspace version $version"
 else
-  fail "tag $tag does not match Cargo.toml version $version at $short"
+  fail "tag $tag does not match workspace version $version at $short"
 fi
 lock_version="$(at Cargo.lock | awk -v pkg="$package" '
   $0 == "name = \"" pkg "\"" {f=1; next}
@@ -71,7 +76,7 @@ lock_version="$(at Cargo.lock | awk -v pkg="$package" '
 if [ -n "$lock_version" ] && [ "$lock_version" = "$version" ]; then
   echo "  ok    Cargo.lock in sync ($package $lock_version)"
 else
-  fail "Cargo.lock version '${lock_version:-missing}' != Cargo.toml $version"
+  fail "Cargo.lock version '${lock_version:-missing}' != workspace version $version"
 fi
 
 # --- changelog: single source of release notes -----------------------------

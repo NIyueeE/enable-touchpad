@@ -24,12 +24,21 @@ jobs:
         with:
           tools: cargo-audit,cargo-deny,cargo-outdated
 
+      - uses: ./.github/actions/frontend-setup
+
       - name: cargo audit
         run: cargo audit
 
       - name: cargo deny
         run: cargo deny check
 
+      - name: pnpm audit
+        run: pnpm --dir app/ui audit --audit-level high
+
       - name: dependency freshness (advisory)
         continue-on-error: true
-        run: cargo outdated --root-deps-only
+        run: cargo outdated --workspace
+
+      - name: frontend dependency freshness (advisory)
+        continue-on-error: true
+        run: pnpm --dir app/ui outdated

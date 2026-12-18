@@ -2,31 +2,35 @@
 
 > English | [简体中文](release.zh.md)
 
-The released baseline is `v0.1.0`. Cutting the next release is a review plus
-a tag push:
+The released baseline is `v0.1.0`. Cutting the next release is a review plus a
+tag push:
 
 ```bash
 just tag                 # release review, then create the local vX.Y.Z tag
 git push origin vX.Y.Z   # the deliberate release act
 ```
 
-`just tag` reads the version from `Cargo.toml`, runs `githooks/pre-tag`, and
-only creates the annotated tag when the review passes. If you create the tag
-by hand, `githooks/pre-push` still runs the review for every `v*` tag, and
+`just tag` reads the workspace package version from `[workspace.package]` in
+`Cargo.toml`, runs `githooks/pre-tag`, and only creates the annotated tag when
+the review passes. The product package is `app/Cargo.toml` and inherits that
+version; its name is the binary name. If you create the tag by hand,
+`githooks/pre-push` still runs the review for every `v*` tag, and
 `.github/workflows/release.yml` checks the same invariants again.
 
 Create the tag on the commit that contains the final release state. A docs
 commit pushed after the tag is outside that release.
 
 Release targets live in `.github/targets.json`: Linux x86_64 and arm64 (static
-musl), macOS arm64 and x86_64, and Windows x86_64. The binary name comes from
-`Cargo.toml`; the release and test-build workflows read it there.
+musl), macOS arm64 and x86_64, and Windows x86_64. The product package and
+binary name come from `app/Cargo.toml`; the release, SBOM and test-build
+workflows read them there.
 
-Only the Windows x86_64 archive contains the working touchpad backend. The
-Linux and macOS archives, and the GHCR image, run the same binary's stub,
-which reports that no backend exists on that platform. The full five-target
-matrix is kept so the shared template pipeline stays exercised until those
-adapters exist.
+Only the Windows x86_64 archive contains the Tauri app. The Linux and macOS
+archives, and the GHCR image, run the same package's stub, which reports that no
+backend exists on that platform. The full five-target matrix is kept so the
+shared template pipeline stays exercised until those adapters exist. The
+frontend is built and embedded only for Windows; the Tauri dependency is absent
+on the other targets.
 
 ## Tag review
 
@@ -38,7 +42,7 @@ without creating a tag, use `just tag-check`.
 
 | Check | What it rejects |
 |-------|-----------------|
-| tag name ↔ `Cargo.toml` version; `Cargo.lock` in sync | a tag that names a version the code does not carry |
+| tag name ↔ `[workspace.package]` version; product inherits `version.workspace = true`; `Cargo.lock` in sync | a tag that names a version the product does not carry |
 | exactly one dated `## [x.y.z] - YYYY-MM-DD` section in `CHANGELOG.md`, with prose, and an empty `[Unreleased]` | a missing, duplicated, undated or empty section |
 | clean working tree and an absent tag (local `just tag` only) | a tag that would miss uncommitted state, or a tag that already exists |
 | advisory checklist | no mechanical check; a human or agent audits the changelog, docs and the `just check` result |
@@ -54,11 +58,11 @@ A tag cut from an unmerged commit or a red tree fails there.
 The Linux release archive is built from a static musl binary, so it does not
 depend on the runner's glibc. The release also builds a `linux/amd64` image
 from the same static musl target. `just image` is the recipe used locally, in
-CI and by the release image job: it builds the musl binary, builds the scratch
-image and smoke-tests it. [Containerfile](../Containerfile) is the recipe; the
-build context contains only the binary under `bin/amd64` plus that file. CI
-runs `just image` on every code change, so a broken Containerfile is caught
-before a release.
+CI and by the release image job: it builds the musl product stub, builds the
+scratch image and smoke-tests it. [Containerfile](../Containerfile) is the
+recipe; the build context contains only the binary under `bin/amd64` plus that
+file. CI runs `just image` on every code change, so a broken Containerfile is
+caught before a release.
 
 The image is pushed to `ghcr.io/<owner>/<repo>` with the release tag and, for
 stable releases only, `latest`. A pre-release tag (`vX.Y.Z-rc.N`) is marked as
@@ -79,8 +83,9 @@ published. If it fails, the GitHub Release stays a draft.
 `.github/workflows/test-build.yml` builds test artifacts for chosen platforms
 from any commit. Dispatch it from the Actions tab (**Test build → Run
 workflow**), choose a `ref` (full commit SHA, branch, or tag) and `targets`
-(`linux`, `macos`, `windows`). Artifacts expire after 7 days and are never
-published as a Release. Releases stay tag-driven.
+(`linux`, `macos`, `windows`). Windows builds install Node/pnpm and build the
+Vite frontend before compiling the Tauri app. Artifacts expire after 7 days and
+are never published as a Release. Releases stay tag-driven.
 
 ## Notes
 
@@ -90,14 +95,18 @@ published as a Release. Releases stay tag-driven.
   there is exactly one dated section with prose and `[Unreleased]` is empty.
   A duplicated empty section can publish empty notes, so the check requires
   exactly one section.
-- The tag and `Cargo.toml` must agree. `githooks/pre-tag` checks it locally
-  and `release.yml` checks it again on the tag; the version in `Cargo.toml`
-  is the single source.
+- The tag and the workspace version must agree. `githooks/pre-tag` checks it
+  locally and `release.yml` checks it again on the tag; the version in
+  `[workspace.package]` is the single source, and `app/Cargo.toml` inherits it.
 - Archives and the image use the tuned release profile. Linux is
   `x86_64-unknown-linux-musl`, macOS is `aarch64-apple-darwin`, Windows is
   `x86_64-pc-windows-msvc`. Every binary is built with `--locked` and the
   `[profile.release]` settings (thin LTO, one codegen unit, abort on panic,
   stripped symbols).
+- The Windows upload job builds the frontend bundle and passes
+  `manifest-path: app/Cargo.toml` to the upload action. The SBOM job generates
+  `app/sbom.cdx.json` for the product with `--target all` and uploads it as the
+  release's `sbom.cdx.json`.
 - The release is draft-first. A tag creates a draft release; binaries,
   SHA-256 checksums and the container image are attached while it is still a
   draft, and only the final `publish` job makes it public. A failed platform
@@ -108,9 +117,9 @@ published as a Release. Releases stay tag-driven.
 - Permissions are per job. Release jobs need `contents: write`; the image job
   needs `packages: write`; the preflight job only reads. The attestation job
   needs `id-token: write` and `attestations: write`.
-- The SBOM job generates `sbom.cdx.json` with CycloneDX and uploads it to the
-  draft. The attestation job downloads every release asset and creates GitHub
-  build provenance for the archives, checksums and SBOM.
+- The SBOM job generates `app/sbom.cdx.json` with CycloneDX for all targets and
+  uploads it to the draft. The attestation job downloads every release asset
+  and creates GitHub build provenance for the archives, checksums and SBOM.
 - The `publish` job runs in the release environment, named `release`. That
   environment requires a reviewer before a public release; adjust the reviewer
   list in repository settings. The draft and all assets exist before the job

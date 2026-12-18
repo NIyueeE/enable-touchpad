@@ -8,3 +8,6 @@
 
 # cargo-cyclonedx also emits one SBOM per workspace member
 /*/sbom.cdx.json
+
+# Tauri generates capability schemas on a Windows build
+/app/gen/

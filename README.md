@@ -8,47 +8,56 @@
 
 [English](README.md) | [简体中文](README.zh.md)
 
-`enable-touchpad` is the headless Windows 11 backend for people who keep the
-touchpad disabled most of the time but still want it back for a few seconds
-when they need it. Holding `CapsLock` enters a touchpad layer, the three
-configured keys act as the main mouse buttons, and the touchpad is kept off
-whenever the layer is not active.
+`enable-touchpad` is a small Windows 11 tray app for people who keep their
+touchpad off most of the time but still want it back for a few seconds. Holding
+`CapsLock` enters a touchpad layer, three configured keys become the mouse
+buttons, and the touchpad stays off when the layer is not held. A quick tap
+still toggles Caps Lock.
 
-This repository is the backend-only migration onto the current
-[rust-agents-template](https://github.com/NIyueeE/rust-agents-template)
-infrastructure. The tray icon, settings window and cursor badge were removed;
-the frontend technology and framework are being reconsidered and will be
-designed separately.
+> **Platform: Windows 11 only.** A precision touchpad is required. The app
+> uses Tauri 2 and WebView2; Linux and macOS build a diagnostic stub.
 
-> **Platform: Windows 11 only.** A precision touchpad is required. Other
-> targets compile a stub that reports the missing backend.
+## What it does
 
-## Backend scope
+- **Tap or hold `CapsLock`** — tapping emits a normal Caps Lock toggle. Holding
+  past the configured delay opens the mouse layer. Keys pressed during the
+  hold trigger the hold action immediately instead of typing.
+- **Mouse layer** — the three configured keys emit left, middle and right
+  clicks while the layer is held. Their auto-repeat is filtered so drags stay
+  smooth.
+- **Touchpad ownership** — the watchdog keeps the touchpad enabled while the
+  layer is held and off otherwise. It reads the official Windows 11
+  precision-touchpad state and only sends the documented Ctrl+Win+F24 toggle
+  when a correction is needed.
+- **Persistent tray master switch** — the tray menu has exactly three items:
+  **Enable**, **Settings…**, and **Quit**. Disabling persists across restarts;
+  `CapsLock` returns to Windows behaviour and the touchpad is left to the
+  system. The tray icon dims while paused.
+- **Settings that apply live** — the settings window edits the hold delay and
+  the three key bindings. Saving writes `config.json` atomically and reloads
+  the input engine without restarting. Closing the window hides it to the tray.
+- **Safe shutdown** — quitting turns the touchpad off and stops the watchdog,
+  even if the layer is held. A second launch focuses the existing window.
 
-- **Tap/hold `CapsLock`** — a quick tap emits a normal Caps Lock toggle; a
-  hold longer than the configured delay enters the touchpad layer.
-- **Mouse layer** — while the layer is held, the three configured keys emit
-  left, middle and right mouse clicks. Keys outside the layer keep their
-  normal behaviour.
-- **Touchpad state** — the watchdog keeps the touchpad enabled while the layer
-  is held and off otherwise. It queries the official Windows 11
-  precision-touchpad state and uses the documented Ctrl+Win+F24 driver hotkey
-  only when the state must change.
-- **Shared input engine** — kanata runs in-process and owns the tap/hold and
-  layer semantics. A low-level keyboard hook suppresses auto-repeats of the
-  mouse keys while the layer is active.
-- **Compile-time platform seam** — only touchpad control lives in
-  `src/touchpad/`. Exactly one implementation is compiled for each target; all
-  other logic is platform-neutral.
-- **No UI in this build** — there is no tray icon or settings window. The JSON
-  file described below is the configuration surface.
+## Settings window
+
+The settings window uses Tauri 2, Svelte 5, TypeScript, Vite, and no UI component
+library. Svelte fits the size of this UI: stateful but small, with a compact
+compiled bundle and first-class TypeScript checking through `svelte-check`.
+The window follows the system light/dark theme, captures keys by pressing them,
+and reports validation, paused, unavailable, and fatal backend states.
+
+The UI is intentionally English and technical: a hold delay in milliseconds, a
+gauge showing where it sits in the 50–1000 ms range, and three keycaps. It
+contains no master switch; the tray owns that state.
 
 ## Configuration
 
-`%APPDATA%\enable-touchpad\config.json` is created with defaults on first run:
+`config.json` lives in `%APPDATA%\enable-touchpad\`:
 
 ```json
 {
+  "feature_enabled": true,
   "hold_delay_ms": 200,
   "left_click_key": "KeyQ",
   "middle_click_key": "KeyW",
@@ -56,43 +65,77 @@ designed separately.
 }
 ```
 
+- `feature_enabled` is the persisted tray switch. Missing values default to
+  `true`; disabling hands the touchpad back to Windows.
 - `hold_delay_ms` is the tap/hold threshold in milliseconds (50–1000).
-- The three key fields accept W3C `KeyboardEvent.code` names or the legacy
-  short names from older configs. They must be valid, distinct keys;
-  `CapsLock` is reserved as the hold key.
-- Missing fields take their defaults. Invalid files are logged and replaced
-  in memory by the defaults, leaving the file untouched.
-- Old `feature_enabled` and `capslock_key` fields are ignored. Restart the
-  backend after editing the file.
+- The key fields accept W3C `KeyboardEvent.code` names (e.g. `KeyQ`, `Digit7`,
+  `F24`) or the legacy short names. They must be valid, distinct keys;
+  `CapsLock` is reserved.
+- Missing fields take their defaults. Invalid files are logged and replaced in
+  memory by defaults, leaving the file untouched. The old `capslock_key` field
+  is still ignored.
+- Editing the file by hand takes effect on the next start. Prefer the settings
+  window or tray for live changes.
 
 ## Requirements and limits
 
-- Windows 11 and a precision touchpad; the process is normally run as
-  administrator so the low-level keyboard hook can be installed.
+- Windows 11 and a precision touchpad. The low-level keyboard hook normally
+  requires running the app elevated.
 - The touchpad state query must be available. If it is not, the backend logs
-  the condition and the watchdog disables itself instead of blindly toggling.
-- The tool relies on the system/driver behaviour bound to the Ctrl+Win+F24
-  soft toggle. It never disables or uninstalls a device.
-- Linux and macOS artifacts are stubs for the template's cross-platform
-  pipeline, not working backends.
+  the condition, disables touchpad corrections, and the settings window shows
+  an unavailable warning instead of blindly toggling.
+- The app relies on the system/driver Ctrl+Win+F24 soft toggle. It never
+  disables or uninstalls a device.
+- The embedded input engine is kanata; the LGPL distribution obligation is
+  still an open release item (see HANDOFF.md).
+- Linux and macOS artifacts are stubs produced for the shared release matrix.
 
 ## Quick start
+
+Prerequisites: Rust stable (`channel = "stable"` in `rust-toolchain.toml`),
+`just`, Node.js 22.12+, and pnpm 11 (`corepack enable pnpm` works). If your
+clone did not come with hooks configured, `just setup` runs
+`git config core.hooksPath githooks`.
 
 ```bash
 git clone https://github.com/NIyueeE/enable-touchpad.git
 cd enable-touchpad
 
-# one-time setup per clone: activate hooks + install missing tools
-just setup   # (or manually: git config core.hooksPath githooks)
-
-cargo run
+just setup   # hooks, cargo tools, and locked frontend dependencies
+just run     # build the UI and start the Tauri app
 ```
 
 On Windows, start it elevated. A quick `CapsLock` tap toggles Caps Lock; hold
-it for `hold_delay_ms` to enter the layer, then release it to return to normal
-behaviour. The touchpad stays off outside the layer. `enable-touchpad
---version` prints the binary version. Logs go to
+it for `hold_delay_ms` to open the layer, then release it to return to normal
+behaviour. `just check` runs the full local chain and `just verify` runs the
+deterministic CI/release chain. `enable-touchpad --version` prints the version
+in debug builds and terminal-launched builds. Logs go to
 `%APPDATA%\enable-touchpad\enable-touchpad.log`.
+
+## Development
+
+The repository is a Cargo workspace:
+
+- `enable-touchpad-backend` at the root — platform-neutral backend library,
+  configuration, kanata generator, watchdog and the runtime `Backend` API;
+- `etp-ffi` — the only unsafe boundary, Windows touchpad query/chord injection
+  and the auto-repeat filter;
+- `app/` — the product package `enable-touchpad`: Tauri tray/settings shell and
+  the Svelte UI under `app/ui`.
+
+Platform-specific modules are selected at compile time with `cfg`; the Tauri
+dependency exists only on Windows, so the app compiles to a stub elsewhere.
+Rust uses the stable toolchain and the 2024 edition. The workspace enables
+clippy `all`/`pedantic`, denies `unwrap_used`/`expect_used`/`dbg_macro`, and
+forbids `unsafe_code` outside the FFI leaf. The UI uses strict TypeScript,
+`eslint` `strictTypeChecked` plus `eslint-plugin-svelte`, `svelte-check`, and
+Prettier with no warnings allowed. `just check` and CI enforce both ecosystems.
+
+The infrastructure follows
+[rust-agents-template](https://github.com/NIyueeE/rust-agents-template):
+layered hooks, five-target release matrix, draft-first releases with SBOM and
+attestations, the GHCR image, and the `just verify` / `just deps` /
+`just build-release` / `just image` recipes.
 
 ## Documentation
 
@@ -100,8 +143,8 @@ behaviour. The touchpad stays off outside the layer. `enable-touchpad
 |----------|---------|
 | [docs/using-this-template.md](docs/using-this-template.md) | derive a new project: the rename checklist |
 | [docs/checks.md](docs/checks.md) | the gates, docs-only path, layered hooks, CI |
-| [docs/lint-policy.md](docs/lint-policy.md) | every lint and its level, waiver rules |
-| [docs/release.md](docs/release.md) | tag review, then archives, checksums and GHCR image |
+| [docs/lint-policy.md](docs/lint-policy.md) | Rust and frontend lints, waiver rules |
+| [docs/release.md](docs/release.md) | tag review, archives, checksums and GHCR image |
 | [docs/structure.md](docs/structure.md) | what every file in this repo is for |
 | [HANDOFF.md](HANDOFF.md) | agent handoff: current state, decisions, open threads |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | how to contribute |
@@ -111,18 +154,6 @@ behaviour. The touchpad stays off outside the layer. `enable-touchpad
 Every page under `docs/` has a `*.zh.md` 简体中文 counterpart; the README pair
 is mirrored too. Repository meta files (`AGENTS.md`, `HANDOFF.md`,
 `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`) are English-only.
-
-## Project notes
-
-Built with the Rust 2024 edition on the stable toolchain
-(`rust-toolchain.toml` declares `channel = "stable"`). For local development,
-hooks are enabled with `git config core.hooksPath githooks` (or `just setup`),
-and the full chain runs with `just check`. The backend is a library
-(`src/lib.rs`) with a thin headless binary; platform-specific modules are
-selected at compile time with `cfg`. The infrastructure follows the
-rust-agents-template: shared CI actions, a five-target release matrix, a
-draft-first release with SBOM and attestations, a GHCR image, and the
-`just verify` / `just deps` / `just build-release` / `just image` recipes.
 
 ## License
 

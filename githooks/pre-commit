@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Pre-commit hook (fast gates): format + secret scan + unused deps + docs-sync + strict clippy.
-# A change limited to markdown, docs/ or assets/ cannot move the code gates, so
+# Pre-commit hook (fast gates): format + secret scan + unused deps + docs-sync
+# + strict frontend checks/build + strict clippy.
+# A change limited to markdown or docs/ cannot move the code gates, so
 # it runs only the two gates it CAN break (the secret scan and the
 # docs-alignment check) — the same split CI makes for the docs-only path.
 # Heavyweight gates (audit / deny / test) live in githooks/pre-push;
@@ -11,7 +12,7 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
 if git diff --cached --name-only --diff-filter=ACMRD | githooks/docs-only; then
-  echo "==> docs-only change: skipping the code gates (fmt / machete / clippy)"
+  echo "==> docs-only change: skipping the code gates (fmt / machete / frontend / clippy)"
   echo "==> secret scan (githooks/check-secrets)"
   githooks/check-secrets
   echo "==> docs alignment (githooks/check-docs)"
@@ -32,7 +33,13 @@ cargo machete
 echo "==> docs alignment (githooks/check-docs)"
 githooks/check-docs
 
+echo "==> frontend check (svelte-check / eslint / prettier)"
+pnpm --dir app/ui run check
+
+echo "==> frontend build (vite, also required by a Windows cargo check)"
+pnpm --dir app/ui run build
+
 echo "==> cargo clippy (strict lints from Cargo.toml)"
-cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 echo "pre-commit checks passed"

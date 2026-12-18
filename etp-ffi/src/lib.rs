@@ -75,6 +75,9 @@ pub enum TouchpadStateError {
 /// driver soft toggle).
 pub mod chord;
 
+/// Hidden-console guard for kanata's Windows hook startup.
+pub mod console;
+
 /// Auto-repeat filter for the mouse-layer keys (second LL hook, junior to
 /// kanata's).
 pub mod repeat_filter;

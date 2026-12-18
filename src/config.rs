@@ -1,9 +1,9 @@
 //! User configuration model and persistence.
 //!
-//! The frontend is not part of this build, so `config.json` is the
-//! configuration surface. Missing fields take their defaults, which keeps
-//! older config files loadable after the schema was reduced to the tap/hold
-//! layer.
+//! The tray and settings UI write through the runtime API in
+//! [`crate::Backend`]; this module owns the persisted shape, defaults and
+//! validation. Missing fields take their defaults, so older config files stay
+//! loadable. The old `capslock_key` field remains ignored.
 
 use crate::error::BackendError;
 use crate::keys;
@@ -28,6 +28,11 @@ pub const DEFAULT_RIGHT_CLICK_KEY: &str = "KeyE";
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct AppConfig {
+    /// Whether the tap/hold layer and touchpad control are active.
+    ///
+    /// The tray menu owns this switch. When disabled, `CapsLock` behaves
+    /// normally and the watchdog leaves the touchpad to Windows.
+    pub feature_enabled: bool,
     /// Time in milliseconds `CapsLock` must be held to enter the layer.
     ///
     /// Releasing before this delay performs a normal `CapsLock` tap.
@@ -40,7 +45,35 @@ pub struct AppConfig {
     pub right_click_key: String,
 }
 
+/// The four behaviour settings edited by the settings UI.
+///
+/// Deliberately excludes [`AppConfig::feature_enabled`]: that switch belongs
+/// to the tray, and merging a settings save must never overwrite it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Settings {
+    /// Time in milliseconds `CapsLock` must be held to enter the layer.
+    pub hold_delay_ms: u16,
+    /// Layer key that performs the left mouse click.
+    pub left_click_key: String,
+    /// Layer key that performs the middle mouse click.
+    pub middle_click_key: String,
+    /// Layer key that performs the right mouse click.
+    pub right_click_key: String,
+}
+
 impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            feature_enabled: true,
+            hold_delay_ms: DEFAULT_HOLD_DELAY_MS,
+            left_click_key: DEFAULT_LEFT_CLICK_KEY.to_string(),
+            middle_click_key: DEFAULT_MIDDLE_CLICK_KEY.to_string(),
+            right_click_key: DEFAULT_RIGHT_CLICK_KEY.to_string(),
+        }
+    }
+}
+
+impl Default for Settings {
     fn default() -> Self {
         Self {
             hold_delay_ms: DEFAULT_HOLD_DELAY_MS,
@@ -52,6 +85,27 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    /// Return the behaviour settings without the tray's enable switch.
+    #[must_use]
+    pub fn settings(&self) -> Settings {
+        Settings {
+            hold_delay_ms: self.hold_delay_ms,
+            left_click_key: self.left_click_key.clone(),
+            middle_click_key: self.middle_click_key.clone(),
+            right_click_key: self.right_click_key.clone(),
+        }
+    }
+
+    /// Replace the behaviour settings while keeping the current enable switch.
+    #[must_use]
+    pub fn with_settings(mut self, settings: Settings) -> Self {
+        self.hold_delay_ms = settings.hold_delay_ms;
+        self.left_click_key = settings.left_click_key;
+        self.middle_click_key = settings.middle_click_key;
+        self.right_click_key = settings.right_click_key;
+        self
+    }
+
     /// Parse a config file that was previously written by
     /// [`AppConfig::to_json_pretty`].
     ///
@@ -72,6 +126,18 @@ impl AppConfig {
         serde_json::to_string_pretty(self).map_err(|error| BackendError::new(error.to_string()))
     }
 
+    /// Validate the values that shape the kanata config.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the hold delay is out of range, a key is not
+    /// bindable, or two mouse actions resolve to the same virtual key.
+    pub fn validate(&self) -> Result<(), BackendError> {
+        self.settings().validate()
+    }
+}
+
+impl Settings {
     /// Validate the values that shape the kanata config.
     ///
     /// # Errors
@@ -192,7 +258,7 @@ pub fn save(config: &AppConfig) -> Result<(), BackendError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppConfig, DEFAULT_HOLD_DELAY_MS, MAX_HOLD_DELAY_MS, MIN_HOLD_DELAY_MS};
+    use super::{AppConfig, DEFAULT_HOLD_DELAY_MS, MAX_HOLD_DELAY_MS, MIN_HOLD_DELAY_MS, Settings};
 
     #[test]
     fn default_values_round_trip_through_json() {
@@ -208,7 +274,7 @@ mod tests {
     }
 
     #[test]
-    fn removed_fields_are_ignored_and_missing_ones_default() {
+    fn legacy_fields_load_and_feature_state_is_honoured() {
         let json = r#"{
             "feature_enabled": false,
             "left_click_key": "q",
@@ -219,11 +285,34 @@ mod tests {
         let Ok(config) = AppConfig::from_json(json) else {
             panic!("failed to parse legacy config");
         };
+        assert!(!config.feature_enabled);
         assert_eq!(config.hold_delay_ms, DEFAULT_HOLD_DELAY_MS);
         assert_eq!(config.left_click_key, "q");
         assert_eq!(config.middle_click_key, "w");
         assert_eq!(config.right_click_key, "e");
         assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn missing_enable_switch_defaults_to_enabled() {
+        let Ok(config) = AppConfig::from_json("{}") else {
+            panic!("failed to parse empty config");
+        };
+        assert!(config.feature_enabled);
+    }
+
+    #[test]
+    fn settings_round_trip_preserves_the_enable_switch() {
+        let config = AppConfig {
+            feature_enabled: false,
+            hold_delay_ms: 320,
+            left_click_key: "KeyA".to_string(),
+            middle_click_key: "KeyS".to_string(),
+            right_click_key: "KeyD".to_string(),
+        };
+        let settings = config.settings();
+        assert_eq!(config.clone().with_settings(settings), config);
+        assert_eq!(AppConfig::default().settings(), Settings::default());
     }
 
     #[test]
@@ -272,5 +361,19 @@ mod tests {
             ..AppConfig::default()
         };
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn settings_validation_uses_the_same_rules() {
+        let settings = Settings {
+            hold_delay_ms: MIN_HOLD_DELAY_MS - 1,
+            ..Settings::default()
+        };
+        assert!(settings.validate().is_err());
+        let settings = Settings {
+            middle_click_key: "KeyQ".to_string(),
+            ..Settings::default()
+        };
+        assert!(settings.validate().is_err());
     }
 }
