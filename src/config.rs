@@ -9,7 +9,7 @@ use crate::error::BackendError;
 use crate::keys;
 use crate::paths;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Default delay before holding `CapsLock` activates the touchpad layer.
 pub const DEFAULT_HOLD_DELAY_MS: u16 = 200;
@@ -109,12 +109,18 @@ impl AppConfig {
     /// Parse a config file that was previously written by
     /// [`AppConfig::to_json_pretty`].
     ///
+    /// Legacy short key names are normalised to their canonical W3C codes so
+    /// the settings window and later saves use one spelling everywhere.
+    ///
     /// # Errors
     ///
     /// Returns an error when `text` is not valid JSON or does not match the
     /// [`AppConfig`] shape.
     pub fn from_json(text: &str) -> Result<Self, BackendError> {
-        serde_json::from_str(text).map_err(|error| BackendError::new(error.to_string()))
+        let mut config: Self =
+            serde_json::from_str(text).map_err(|error| BackendError::new(error.to_string()))?;
+        config.canonicalize_keys();
+        Ok(config)
     }
 
     /// Serialize the config to pretty-printed JSON for storage.
@@ -134,6 +140,19 @@ impl AppConfig {
     /// bindable, or two mouse actions resolve to the same virtual key.
     pub fn validate(&self) -> Result<(), BackendError> {
         self.settings().validate()
+    }
+
+    /// Replace accepted legacy key aliases with their canonical W3C codes.
+    fn canonicalize_keys(&mut self) {
+        for key in [
+            &mut self.left_click_key,
+            &mut self.middle_click_key,
+            &mut self.right_click_key,
+        ] {
+            if let Some(code) = keys::canonical_code(key) {
+                *key = code.to_owned();
+            }
+        }
     }
 }
 
@@ -195,10 +214,18 @@ pub fn load_or_init() -> AppConfig {
             return AppConfig::default();
         }
     };
-    match std::fs::read_to_string(&path) {
+    load_or_init_at(&path)
+}
+
+/// Load `path`, creating a default file there when it does not exist.
+fn load_or_init_at(path: &Path) -> AppConfig {
+    match std::fs::read_to_string(path) {
         Ok(text) => match AppConfig::from_json(&text) {
             Ok(config) => match config.validate() {
-                Ok(()) => config,
+                Ok(()) => {
+                    log::info!("loaded config {}", path.display());
+                    config
+                }
                 Err(error) => {
                     log::warn!(
                         "config {} is invalid: {error}; using defaults",
@@ -217,7 +244,7 @@ pub fn load_or_init() -> AppConfig {
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let config = AppConfig::default();
-            match save(&config) {
+            match save_to_path(&config, path) {
                 Ok(()) => log::info!("wrote default config to {}", path.display()),
                 Err(error) => {
                     log::warn!("could not write default config {}: {error}", path.display());
@@ -243,8 +270,13 @@ pub fn load_or_init() -> AppConfig {
 /// Returns an error when the config is invalid, the data directory cannot be
 /// resolved, or the file cannot be written.
 pub fn save(config: &AppConfig) -> Result<(), BackendError> {
-    config.validate()?;
     let path = config_path()?;
+    save_to_path(config, &path)
+}
+
+/// Persist `config` atomically at an explicit path.
+fn save_to_path(config: &AppConfig, path: &Path) -> Result<(), BackendError> {
+    config.validate()?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -252,13 +284,16 @@ pub fn save(config: &AppConfig) -> Result<(), BackendError> {
     let temp = path.with_extension("json.tmp");
     std::fs::write(&temp, json)?;
     // `fs::rename` replaces the destination on both Unix and Windows.
-    std::fs::rename(&temp, &path)?;
+    std::fs::rename(&temp, path)?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{AppConfig, DEFAULT_HOLD_DELAY_MS, MAX_HOLD_DELAY_MS, MIN_HOLD_DELAY_MS, Settings};
+    use super::{
+        AppConfig, DEFAULT_HOLD_DELAY_MS, MAX_HOLD_DELAY_MS, MIN_HOLD_DELAY_MS, Settings,
+        load_or_init_at,
+    };
 
     #[test]
     fn default_values_round_trip_through_json() {
@@ -287,10 +322,34 @@ mod tests {
         };
         assert!(!config.feature_enabled);
         assert_eq!(config.hold_delay_ms, DEFAULT_HOLD_DELAY_MS);
-        assert_eq!(config.left_click_key, "q");
-        assert_eq!(config.middle_click_key, "w");
-        assert_eq!(config.right_click_key, "e");
+        assert_eq!(config.left_click_key, "KeyQ");
+        assert_eq!(config.middle_click_key, "KeyW");
+        assert_eq!(config.right_click_key, "KeyE");
         assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn missing_config_file_is_created_with_defaults() {
+        let dir = std::env::temp_dir().join(format!(
+            "enable-touchpad-config-test-{}",
+            std::process::id()
+        ));
+        let path = dir.join("config.json");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let config = load_or_init_at(&path);
+        assert_eq!(config, AppConfig::default());
+
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) => panic!("default config was not created: {error}"),
+        };
+        let parsed = match AppConfig::from_json(&text) {
+            Ok(config) => config,
+            Err(error) => panic!("created config could not be parsed: {error}"),
+        };
+        assert_eq!(parsed, config);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

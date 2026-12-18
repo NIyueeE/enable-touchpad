@@ -76,6 +76,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Reload timeouts and failed Enable toggles** — kanata's control server
+  records a reload request but does not wake its processing loop, which can be
+  blocked on input while idle. The reload client now sends the engine's
+  `WakeUp` event after the server acknowledgement, so saving settings and
+  toggling Enable finish instead of failing with `kanata did not finish
+  reloading its configuration`.
+- **Legacy binding casing** — legacy short key names in existing config files
+  are normalised to canonical W3C codes (`q` becomes `KeyQ`) when loaded, so
+  defaults, legacy bindings and newly captured keys all display the same way.
 - Updated locked dependencies flagged by cargo-deny: serde_json 1.0.157,
   serde 1.0.230, clipboard-win 5.5.0 and pin-project-lite 0.2.19 clear new
   advisories and yanked-version errors.

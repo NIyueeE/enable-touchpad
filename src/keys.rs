@@ -180,7 +180,8 @@ const DIGIT_CODES: [&str; 10] = [
 ];
 
 /// Resolve a canonical code or a legacy alias to a canonical code.
-fn canonical_code(value: &str) -> Option<&'static str> {
+#[must_use]
+pub fn canonical_code(value: &str) -> Option<&'static str> {
     if let Some(code) = SUPPORTED_CODES.iter().find(|code| **code == value) {
         return Some(code);
     }

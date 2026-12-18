@@ -15,6 +15,8 @@ use crate::config::AppConfig;
 use crate::engine::LayerEvent;
 use crate::error::BackendError;
 use crate::{generator, keys, paths};
+use kanata_state_machine::kanata::OsCode;
+use kanata_state_machine::oskbd::{KeyEvent, KeyValue};
 use kanata_state_machine::{Kanata, SocketAddrWrapper, TcpServer, ValidatedArgs};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -41,6 +43,8 @@ const RELOAD_WAIT_MS: u64 = 3_000;
 pub struct Engine {
     /// Private loopback port of this instance's kanata server.
     port: u16,
+    /// Wakes kanata's processing loop when a control command needs it.
+    wakeup: SyncSender<KeyEvent>,
 }
 
 impl Engine {
@@ -57,7 +61,7 @@ impl Engine {
         if !config.feature_enabled {
             etp_ffi::repeat_filter::set_active(false);
         }
-        send_reload(self.port)?;
+        send_reload(self.port, &self.wakeup)?;
         log::info!(
             "embedded kanata reloaded (feature_enabled={})",
             config.feature_enabled
@@ -85,15 +89,15 @@ pub fn start_engine(
     let config_path = write_config_file(config)?;
     set_repeat_filter_keys(config);
 
-    let (ready_tx, ready_rx) = sync_channel(1);
+    let (ready_tx, ready_rx) = sync_channel::<Result<SyncSender<KeyEvent>, String>>(1);
     std::thread::spawn(move || {
         if let Err(error) = run(config_path, port, &ready_tx) {
             log::error!("embedded kanata failed to start: {error}");
         }
     });
 
-    match ready_rx.recv_timeout(START_TIMEOUT) {
-        Ok(Ok(())) => {}
+    let wakeup = match ready_rx.recv_timeout(START_TIMEOUT) {
+        Ok(Ok(wakeup)) => wakeup,
         Ok(Err(message)) => return Err(BackendError::new(message)),
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
             return Err(BackendError::new(
@@ -105,10 +109,10 @@ pub fn start_engine(
                 "embedded kanata stopped before it became ready",
             ));
         }
-    }
+    };
 
     std::thread::spawn(move || layer_monitor_loop(port, &layer_events));
-    Ok(Engine { port })
+    Ok(Engine { port, wakeup })
 }
 
 /// Reserve a loopback port for this engine instance.
@@ -121,7 +125,7 @@ fn reserve_port() -> Result<u16, BackendError> {
 fn run(
     config_path: PathBuf,
     port: u16,
-    ready: &SyncSender<Result<(), String>>,
+    ready: &SyncSender<Result<SyncSender<KeyEvent>, String>>,
 ) -> Result<(), BackendError> {
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     let tcp_server_address = address
@@ -152,13 +156,14 @@ fn run(
         let _ = ready.send(Err(message.clone()));
         return Err(BackendError::new(message));
     }
+    let wakeup = server.wakeup_channel.clone();
 
     let (notification_tx, notification_rx) = sync_channel(100);
     Kanata::start_processing_loop(kanata.clone(), rx, Some(notification_tx), true);
     Kanata::start_notification_loop(notification_rx, server.connections);
 
     log::info!("embedded kanata started on {address}");
-    if ready.send(Ok(())).is_err() {
+    if ready.send(Ok(wakeup)).is_err() {
         return Ok(());
     }
 
@@ -267,7 +272,12 @@ fn connect_control(port: u16) -> Result<TcpStream, BackendError> {
 }
 
 /// Ask the engine to reload its configuration and wait for confirmation.
-fn send_reload(port: u16) -> Result<(), BackendError> {
+///
+/// Kanata's processing loop blocks on its input channel while idle, and the
+/// TCP server only records the reload request. After the server acknowledges
+/// it, a `WakeUp` event must be pushed so the loop actually performs the
+/// reload; otherwise `ReloadResult` times out with nothing processing it.
+fn send_reload(port: u16, wakeup: &SyncSender<KeyEvent>) -> Result<(), BackendError> {
     let mut stream = connect_control(port)?;
     stream.set_write_timeout(Some(CONTROL_IO_TIMEOUT))?;
     stream.set_read_timeout(Some(CONTROL_IO_TIMEOUT))?;
@@ -284,6 +294,7 @@ fn send_reload(port: u16) -> Result<(), BackendError> {
 
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
+    let mut wakeup_sent = false;
     loop {
         line.clear();
         let count = reader.read_line(&mut line)?;
@@ -294,6 +305,18 @@ fn send_reload(port: u16) -> Result<(), BackendError> {
         }
         match parse_reload_reply(line.trim())? {
             ReloadReply::Pending => {}
+            ReloadReply::Acknowledged => {
+                if !wakeup_sent {
+                    wakeup
+                        .send(KeyEvent::new(OsCode::KEY_RESERVED, KeyValue::WakeUp))
+                        .map_err(|error| {
+                            BackendError::new(format!(
+                                "kanata processing loop is not accepting wakeups: {error}"
+                            ))
+                        })?;
+                    wakeup_sent = true;
+                }
+            }
             ReloadReply::Done => return Ok(()),
         }
     }
@@ -302,7 +325,10 @@ fn send_reload(port: u16) -> Result<(), BackendError> {
 /// One parsed control-channel line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ReloadReply {
-    /// A notification or acceptance; keep reading.
+    /// Kanata accepted the command but recorded the request only; wake the
+    /// processing loop and keep reading.
+    Acknowledged,
+    /// A notification; keep reading.
     Pending,
     /// A successful reload result.
     Done,
@@ -319,7 +345,7 @@ fn parse_reload_reply(line: &str) -> Result<ReloadReply, BackendError> {
 
     if let Some(status) = value.get("status").and_then(serde_json::Value::as_str) {
         if status == "Ok" {
-            return Ok(ReloadReply::Pending);
+            return Ok(ReloadReply::Acknowledged);
         }
         let message = value
             .get("msg")
@@ -369,7 +395,7 @@ mod tests {
     fn reload_reply_is_acknowledged_before_completion() {
         assert_eq!(
             parse_reload_reply(r#"{"status":"Ok"}"#).ok(),
-            Some(ReloadReply::Pending)
+            Some(ReloadReply::Acknowledged)
         );
         assert_eq!(
             parse_reload_reply(r#"{"ReloadResult":{"ok":true}}"#).ok(),
