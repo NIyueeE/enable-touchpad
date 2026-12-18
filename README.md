@@ -123,7 +123,7 @@ On Windows, start it elevated. A quick `CapsLock` tap toggles Caps Lock; hold
 it for `hold_delay_ms` to open the layer, then release it to return to normal
 behaviour. `just check` runs the full local chain and `just verify` runs the
 deterministic CI/release chain. `enable-touchpad --version` prints the version
-in debug builds and terminal-launched builds. Logs go to
+and exits; use a terminal (or a debug build) to see the output. Logs go to
 `%APPDATA%\enable-touchpad\enable-touchpad.log`.
 
 ## Development
@@ -132,8 +132,9 @@ The repository is a Cargo workspace:
 
 - `enable-touchpad-backend` at the root — platform-neutral backend library,
   configuration, kanata generator, watchdog and the runtime `Backend` API;
-- `etp-ffi` — the only unsafe boundary, Windows touchpad query/chord injection
-  and the auto-repeat filter;
+- `etp-ffi` — the only unsafe boundary, Windows touchpad query/chord injection,
+  the keyboard hook (repeat filtering, exit-chord guard and release relay) and
+  display-language lookup;
 - `app/` — the product package `enable-touchpad`: Tauri tray/settings shell and
   the Svelte UI under `app/ui`.
 

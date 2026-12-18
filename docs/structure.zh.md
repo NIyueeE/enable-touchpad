@@ -14,13 +14,13 @@
 | `src/logging.rs` | 文件日志初始化、可执行文件目录回退与日志路径 |
 | `src/instance.rs` | 基于操作系统文件锁的单实例保护 |
 | `src/engine/mod.rs` | 引擎边界、编译期平台选择与 `LayerEvent` |
-| `src/engine/windows.rs` | 内嵌 kanata、动态回环控制端口、确认式重载与延迟安装的重复过滤 |
+| `src/engine/windows.rs` | 内嵌 kanata、动态回环控制端口、确认式重载、按键释放中继与惰性钩子安装 |
 | `src/engine/unsupported.rs` | 非 Windows 引擎占位 |
 | `src/touchpad/mod.rs` | 唯一平台切口:`Touchpad` trait、`SyncOutcome`、编译期 `current()` |
 | `src/touchpad/windows.rs` | Windows 11 精确式触摸板状态查询与 Ctrl+Win+F24 组合键控制 |
 | `src/touchpad/unsupported.rs` | 非 Windows 触摸板占位 |
 | `src/watchdog.rs` | 受管理的目标状态策略、settle 守卫、失败退避与最终关闭清理 |
-| `etp-ffi/` | 仅 Windows 的 FFI 叶子:触摸板状态、组合键注入、自动重复过滤、隐藏控制台保护与显示语言查询 |
+| `etp-ffi/` | 仅 Windows 的 FFI 叶子:触摸板状态、组合键注入、自动重复过滤、退出组合键拦截/按键释放中继、隐藏控制台保护与显示语言查询 |
 | `app/Cargo.toml` | 产品包 `enable-touchpad`;Tauri 依赖只在 Windows 存在 |
 | `app/src/main.rs` | 产品入口:版本参数、Windows Tauri 启动、非 Windows 占位 |
 | `app/src/app.rs` | 本地化托盘菜单/工具提示、设置窗口、单实例回调、Tauri 命令与后端状态桥接 |

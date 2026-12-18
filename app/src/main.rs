@@ -33,6 +33,11 @@ fn main() {
         return;
     }
     enable_touchpad_backend::logging::init();
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        log::error!("panic: {info}");
+        default_hook(info);
+    }));
     if let Err(error) = app::run() {
         log::error!("fatal app error: {error}");
         eprintln!("{}: {error}", env!("CARGO_PKG_NAME"));

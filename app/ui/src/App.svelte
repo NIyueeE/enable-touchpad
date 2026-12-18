@@ -3,6 +3,7 @@
 
     import appIcon from "../../../assets/icon_32.png";
     import {
+        clearBackendError,
         loadEditorState,
         quitApp,
         saveSettings as saveSettingsRequest,
@@ -209,7 +210,7 @@
         if (usedBy !== null) {
             captureError = t.duplicateBinding(
                 t.bindingLabels[usedBy],
-                keyLabel(event.code),
+                keyLabel(event.code, t),
             );
             return;
         }
@@ -290,6 +291,9 @@
 
     function dismissBackendError(): void {
         backendError = null;
+        void clearBackendError().catch((error: unknown) => {
+            backendError = errorText(error);
+        });
     }
 
     function clampPercent(value: number): number {
@@ -519,7 +523,7 @@
                                     t.bindingLabels[slot],
                                     capturing === slot
                                         ? t.pressKeyAria
-                                        : keyLabel(draft[slot]),
+                                        : keyLabel(draft[slot], t),
                                 )}
                                 onclick={() => {
                                     beginCapture(slot);
@@ -527,7 +531,7 @@
                             >
                                 {capturing === slot
                                     ? t.pressKey
-                                    : keyLabel(draft[slot])}
+                                    : keyLabel(draft[slot], t)}
                             </button>
                         </div>
                     {/each}

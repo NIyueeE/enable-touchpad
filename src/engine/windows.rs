@@ -4,7 +4,9 @@
 //! starts the kanata stack on a dedicated thread and relays layer changes
 //! from the loopback control channel. The Windows auto-repeat filter is
 //! installed lazily on the first layer event, which guarantees it is a
-//! junior hook to kanata's hook and therefore sees repeats first.
+//! junior hook to kanata's hook and therefore sees repeats first. That hook
+//! also blocks kanata's hard-coded emergency-exit chord and relays physical
+//! releases for `CapsLock` and the configured layer keys.
 //!
 //! A fresh loopback port is reserved for each engine instance, so the app
 //! can never talk to a separately running kanata process. Configuration
@@ -15,7 +17,7 @@ use crate::config::AppConfig;
 use crate::engine::LayerEvent;
 use crate::error::BackendError;
 use crate::{generator, keys, paths};
-use kanata_state_machine::kanata::OsCode;
+use kanata_state_machine::kanata::{OsCode, str_to_oscode};
 use kanata_state_machine::oskbd::{KeyEvent, KeyValue};
 use kanata_state_machine::{Kanata, SocketAddrWrapper, TcpServer, ValidatedArgs};
 use std::io::{BufRead, BufReader, Write};
@@ -23,6 +25,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Delay before the layer monitor retries a failed connection.
@@ -37,6 +40,37 @@ const CONTROL_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 const CONTROL_IO_TIMEOUT: Duration = Duration::from_secs(5);
 /// Bound on the reload work inside kanata.
 const RELOAD_WAIT_MS: u64 = 3_000;
+/// Let kanata install its low-level hook before our hook is installed, so our
+/// hook is called first and can block its emergency-exit chord.
+const HOOK_ORDER_DELAY: Duration = Duration::from_millis(50);
+
+/// One configured layer key in both Windows VK and kanata input form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct GuardKey {
+    vk: u16,
+    os_code: OsCode,
+}
+
+/// Shared state for relaying key releases back to kanata.
+#[derive(Debug)]
+struct LayerGuardState {
+    enabled: bool,
+    keys: Vec<GuardKey>,
+}
+
+impl LayerGuardState {
+    fn from_config(config: &AppConfig) -> Self {
+        Self {
+            enabled: config.feature_enabled,
+            keys: guard_keys(config),
+        }
+    }
+
+    fn update(&mut self, config: &AppConfig) {
+        self.enabled = config.feature_enabled;
+        self.keys = guard_keys(config);
+    }
+}
 
 /// A running embedded kanata engine.
 #[derive(Debug)]
@@ -45,6 +79,8 @@ pub struct Engine {
     port: u16,
     /// Wakes kanata's processing loop when a control command needs it.
     wakeup: SyncSender<KeyEvent>,
+    /// Current layer keys for the release relay.
+    layer_guard: Arc<Mutex<LayerGuardState>>,
 }
 
 impl Engine {
@@ -64,6 +100,10 @@ impl Engine {
         if !config.feature_enabled {
             etp_ffi::repeat_filter::set_active(false);
         }
+        self.layer_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .update(config);
         log::info!(
             "embedded kanata reloaded (feature_enabled={})",
             config.feature_enabled
@@ -113,8 +153,19 @@ pub fn start_engine(
         }
     };
 
+    let layer_guard = Arc::new(Mutex::new(LayerGuardState::from_config(config)));
+    install_release_handler(Arc::clone(&layer_guard), wakeup.clone());
+
+    // Kanata's event loop installs its keyboard hook just after reporting
+    // readiness. Give it a moment so our later hook is installed after
+    // kanata's (LL hooks run newest-first) and sees releases/chords first.
+    std::thread::sleep(HOOK_ORDER_DELAY);
     std::thread::spawn(move || layer_monitor_loop(port, &layer_events));
-    Ok(Engine { port, wakeup })
+    Ok(Engine {
+        port,
+        wakeup,
+        layer_guard,
+    })
 }
 
 /// Reserve a loopback port for this engine instance.
@@ -179,7 +230,7 @@ fn run(
 /// Kanata broadcasts `LayerChange` to every connected client, so a plain
 /// persistent connection is all it takes; reconnect until the process exits.
 fn layer_monitor_loop(port: u16, layer_events: &SyncSender<LayerEvent>) {
-    let mut filter_attempted = false;
+    let mut filter_ready = false;
     loop {
         let Ok(stream) = TcpStream::connect(("127.0.0.1", port)) else {
             // Kanata is not up (yet); quiet retry.
@@ -202,10 +253,14 @@ fn layer_monitor_loop(port: u16, layer_events: &SyncSender<LayerEvent>) {
             let Some(active) = parse_layer_change(&line) else {
                 continue;
             };
-            if !filter_attempted {
-                filter_attempted = true;
-                if let Err(error) = etp_ffi::repeat_filter::install() {
-                    log::warn!("repeat filter unavailable: {error}; held-key drags may stutter");
+            if !filter_ready {
+                match etp_ffi::repeat_filter::install() {
+                    Ok(()) => filter_ready = true,
+                    Err(error) => {
+                        log::warn!(
+                            "keyboard hook unavailable: {error}; held-key drags may stutter"
+                        );
+                    }
                 }
             }
             log::info!("mouse layer active={active}");
@@ -254,6 +309,52 @@ fn set_repeat_filter_keys(config: &AppConfig) {
     .filter_map(keys::code_to_vk)
     .collect();
     etp_ffi::repeat_filter::set_keys(&virtual_keys);
+}
+
+/// Build the release-relay map for the current layer keys.
+fn guard_keys(config: &AppConfig) -> Vec<GuardKey> {
+    [
+        config.left_click_key.as_str(),
+        config.middle_click_key.as_str(),
+        config.right_click_key.as_str(),
+    ]
+    .into_iter()
+    .filter_map(|code| {
+        Some(GuardKey {
+            vk: keys::code_to_vk(code)?,
+            os_code: str_to_oscode(code)?,
+        })
+    })
+    .collect()
+}
+
+/// Relay physical releases of CapsLock/layer keys to kanata.
+///
+/// The keyboard hook calls this in input-event order, before kanata's own hook
+/// sees the same release. Injecting a duplicate key-up into kanata's input
+/// channel is a no-op when kanata already processed the real release, and
+/// recovers when it missed one.
+fn install_release_handler(guard: Arc<Mutex<LayerGuardState>>, wakeup: SyncSender<KeyEvent>) {
+    etp_ffi::repeat_filter::set_release_handler(Arc::new(move |vk| {
+        let os_code = {
+            let state = guard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !state.enabled {
+                return;
+            }
+            if vk == etp_ffi::repeat_filter::CAPSLOCK_VK {
+                OsCode::KEY_CAPSLOCK
+            } else if let Some(key) = state.keys.iter().find(|key| key.vk == vk) {
+                key.os_code
+            } else {
+                return;
+            }
+        };
+        if let Err(error) = wakeup.try_send(KeyEvent::new(os_code, KeyValue::Release)) {
+            log::warn!("could not relay key release {vk:#04x} to kanata: {error}");
+        }
+    }));
 }
 
 /// Connect to the control channel, retrying while the engine finishes
@@ -378,7 +479,9 @@ fn parse_reload_reply(line: &str) -> Result<ReloadReply, BackendError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ReloadReply, parse_layer_change, parse_reload_reply};
+    use super::{ReloadReply, guard_keys, parse_layer_change, parse_reload_reply};
+    use crate::config::AppConfig;
+    use kanata_state_machine::kanata::OsCode;
 
     #[test]
     fn layer_change_is_parsed() {
@@ -415,5 +518,25 @@ mod tests {
         assert!(parse_reload_reply(r#"{"ReloadResult":{"ok":false}}"#).is_err());
         assert!(parse_reload_reply(r#"{"ReloadResult":{"ok":true,"timeout_ms":3000}}"#).is_err());
         assert!(parse_reload_reply(r#"{"status":"Error","msg":"bad"}"#).is_err());
+    }
+
+    #[test]
+    fn guard_keys_follow_the_configured_layer_keys() {
+        let config = AppConfig {
+            left_click_key: "KeyA".to_string(),
+            middle_click_key: "KeyS".to_string(),
+            right_click_key: "KeyD".to_string(),
+            ..AppConfig::default()
+        };
+        let keys = guard_keys(&config);
+        assert_eq!(keys.len(), 3);
+        assert_eq!(
+            keys.iter().map(|key| key.vk).collect::<Vec<_>>(),
+            vec![0x41, 0x53, 0x44]
+        );
+        assert_eq!(
+            keys.iter().map(|key| key.os_code).collect::<Vec<_>>(),
+            vec![OsCode::KEY_A, OsCode::KEY_S, OsCode::KEY_D]
+        );
     }
 }

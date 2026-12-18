@@ -35,6 +35,13 @@ export async function subscribeBackendStatus(
     });
 }
 
+export async function clearBackendError(): Promise<void> {
+    if (isPreview) {
+        return;
+    }
+    await invoke("clear_backend_error");
+}
+
 export async function quitApp(): Promise<void> {
     if (isPreview) {
         return;

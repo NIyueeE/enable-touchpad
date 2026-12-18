@@ -75,6 +75,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Settings saves** — a language-only save persists and refreshes the tray
   without reloading kanata; input changes still hot-apply through the
   confirmed reload.
+- **Localized key labels** — named keys, modifiers and numpad labels follow
+  the active interface language; Numpad digits no longer fall back to raw W3C
+  codes.
 - **Icons and assets** — `assets/icon.ico`, `icon_16.png` and `icon_32.png` now
   feed the Tauri Windows resource, settings window and tray; the previous icon
   resources in the root build script were removed.
@@ -105,9 +108,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cycles could trigger a 60 s idle backoff and leave the touchpad on after the
   layer ended. Layer changes now clear correction/backoff state, only repeated
   corrections for the same desired state or actual sync errors count, and
-  idle sampling is 250 ms. Generated configs enable kanata's
-  `windows-sync-keystates yes` so missed key releases are cleared; layer events
-  are logged, and repeat-filter keys update only after a confirmed reload.
+  idle sampling is 250 ms. The secondary keyboard hook now blocks kanata's
+  hard-coded `LControl+Space+Escape` emergency-exit chord, relays physical
+  CapsLock/layer-key releases back into kanata, and recovers stale held-bit
+  state after a missed key-up. Layer events are logged, repeat-filter state
+  updates only after a confirmed reload, and chord injection releases its
+  modifiers if a `SendInput` step fails.
+- **Dismissible backend errors** — a successful settings save and the dismiss
+  action now clear the stored error in Rust, so the error banner does not
+  reappear after dismissal or a later save.
 - **Compact settings footer** — removed the always-visible closing-to-tray
   sentence and its footer row. Paused/unavailable guidance shares the existing
   message row only when no form feedback is present; the footer is about 27 px

@@ -83,13 +83,25 @@ fn send_one(vk: VIRTUAL_KEY, key_up: bool) -> Result<(), String> {
 /// Returns an error when a key cannot be translated or `SendInput` rejects
 /// an event.
 pub fn tap() -> Result<(), String> {
-    for vk in [VK_LCONTROL, VK_LWIN, VK_F24] {
-        send_one(vk, false)?;
-        std::thread::sleep(std::time::Duration::from_millis(EVENT_GAP_MS));
+    let mut pressed = Vec::new();
+    let result = (|| {
+        for vk in [VK_LCONTROL, VK_LWIN, VK_F24] {
+            send_one(vk, false)?;
+            pressed.push(vk);
+            std::thread::sleep(std::time::Duration::from_millis(EVENT_GAP_MS));
+        }
+        for vk in [VK_F24, VK_LWIN, VK_LCONTROL] {
+            send_one(vk, true)?;
+            pressed.retain(|pressed_vk| *pressed_vk != vk);
+            std::thread::sleep(std::time::Duration::from_millis(EVENT_GAP_MS));
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        // Never leave Ctrl/Win/F24 held down if a SendInput step fails.
+        for vk in pressed.into_iter().rev() {
+            let _ = send_one(vk, true);
+        }
     }
-    for vk in [VK_F24, VK_LWIN, VK_LCONTROL] {
-        send_one(vk, true)?;
-        std::thread::sleep(std::time::Duration::from_millis(EVENT_GAP_MS));
-    }
-    Ok(())
+    result
 }

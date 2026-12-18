@@ -100,7 +100,7 @@ just run     # 构建 UI 并启动 Tauri 应用
 在 Windows 上以管理员身份启动。快速点按 `CapsLock` 切换 Caps Lock;按住达到
 `hold_delay_ms` 后进入层,松开恢复正常行为。`just check` 运行完整本地检查链,
 `just verify` 运行确定性的 CI/release 检查链。`enable-touchpad --version`
-在 debug 构建或终端启动时打印版本;日志位于
+会打印版本并退出;请在终端(或使用 debug 构建)查看输出。日志位于
 `%APPDATA%\enable-touchpad\enable-touchpad.log`。
 
 ## 开发
@@ -109,8 +109,8 @@ just run     # 构建 UI 并启动 Tauri 应用
 
 - 根目录的 `enable-touchpad-backend` —— 平台无关后端库、配置、kanata 生成器、
   看门狗与运行时 `Backend` API;
-- `etp-ffi` —— 唯一的 unsafe 边界,Windows 触摸板查询/组合键注入与自动重复
-  过滤;
+- `etp-ffi` —— 唯一的 unsafe 边界,Windows 触摸板查询/组合键注入、键盘钩子
+  (重复过滤、退出组合键拦截与按键释放中继)以及显示语言查询;
 - `app/` —— 产品包 `enable-touchpad`:Tauri 托盘/设置壳,以及 `app/ui` 下的
   Svelte 界面。
 

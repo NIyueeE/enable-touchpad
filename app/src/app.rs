@@ -128,6 +128,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .invoke_handler(tauri::generate_handler![
             editor_state,
             save_settings,
+            clear_backend_error,
             quit_app
         ])
         .on_window_event(on_window_event)
@@ -452,9 +453,16 @@ async fn save_settings(app: AppHandle, settings: SettingsDto) -> Result<EditorSt
     backend
         .apply_settings(settings.into_settings())
         .map_err(|error| error.to_string())?;
-    let signal = state.current_signal();
-    update_tray(&state, &signal, state.backend.is_some());
+    state.set_last_error(None);
+    publish_state(&app, &state, true);
     state.editor_state()
+}
+
+#[tauri::command]
+async fn clear_backend_error(app: AppHandle) {
+    let state = app.state::<AppState>();
+    state.set_last_error(None);
+    publish_state(&app, &state, true);
 }
 
 #[tauri::command]

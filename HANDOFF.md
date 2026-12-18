@@ -18,7 +18,8 @@ something the next session needs to know.
   context-free `just verify`, `just build-release` and `just deps`;
   `just image` smoke-tests the stub image.
 - Tests: `just test` (builds/tests the frontend, then the Rust workspace).
-- Frontend prerequisites: Node.js 22.12+ and pnpm 11.28.5.
+- Frontend prerequisites: Node.js 22.12+ and pnpm 11 (packageManager pins
+  11.28.5).
 
 ## Product goal (fixed)
 
@@ -66,12 +67,15 @@ guard, repeat filter, release pipeline) is supporting implementation.
   timeout handling). The reload client sends kanata's `WakeUp` event after the
   control acknowledgement so the idle processing loop performs the reload
   instead of sleeping on its input channel. Generated config writes are atomic.
-  Generated configs enable `windows-sync-keystates yes` in `defcfg` so missed
-  key releases are cleared. The disabled config maps only `CapsLock` to
-  itself. Repeat-filter keys/pause state update only after a reload succeeds,
-  so a failed reload leaves the filter matching the previous config. The
-  repeat filter still installs lazily from the layer monitor after kanata's
-  hook. Layer events are logged (`mouse layer active=…`).
+  The disabled config maps only `CapsLock` to itself. Repeat-filter keys/pause
+  state update only after a reload succeeds, so a failed reload leaves the
+  filter matching the previous config. The secondary keyboard hook installs
+  lazily after kanata's hook (with a 50 ms startup ordering delay); it blocks
+  kanata's hard-coded `LControl+Space+Escape` emergency-exit chord, forwards
+  physical CapsLock/layer-key releases to an engine callback, and the engine
+  injects a duplicate release into kanata. Layer events are logged
+  (`mouse layer active=…`).
+  `windows-sync-keystates` is deliberately not enabled; see Gotchas.
 - **Watchdog**: restored `managed` state. Enabling enforces off; disabling
   does a bounded, settle-aware final off check before unmanaging. The
   sync lock prevents a stale layer event from racing unmanage. The watchdog
@@ -96,7 +100,8 @@ guard, repeat filter, release pipeline) is supporting implementation.
   update and emit so a poll cannot overwrite a finished worker update and
   re-disable Enable. A startup backend failure still leaves a tray and shows
   the error window.
-- **Tauri commands**: `editor_state`, `save_settings`, `quit_app`. Backend
+- **Tauri commands**: `editor_state`, `save_settings`, `clear_backend_error`,
+  `quit_app`. Backend
   status (including `layer_active`) is pushed to the window as the
   `backend-status` event; `editor_state` also returns `system_language` and
   `save_settings` refreshes native tray labels. Capability
@@ -111,7 +116,9 @@ guard, repeat filter, release pipeline) is supporting implementation.
   dev-only browser fallback for design work; production builds always invoke
   Tauri. UI copy lives in `app/ui/src/lib/i18n.ts` (`en` and `zh` catalogs);
   `App.svelte` resolves the draft language against `systemLanguage`, updates
-  `<html lang>`, and previews language changes before Save.
+  `<html lang>`, and previews language changes before Save. Named key labels
+  (modifiers, Space, Page Up/Down, numpad, etc.) are localized in the same
+  catalogs; `Numpad0`–`Numpad9` now render as `Num 0` / `小键盘 0`.
 - **Settings design**: a 76px centered hold-delay input with a baseline-aligned
   `ms` unit, ±10 ms stepper disabled at the 50/1000 ms bounds and a range gauge,
   three click bindings captured by pressing a key, Esc cancels, inline
@@ -181,7 +188,8 @@ guard, repeat filter, release pipeline) is supporting implementation.
   `prefers-color-scheme`. A Windows test build still needs the visual check,
   and real Windows runtime testing of the reload wakeup, tray Enable, config
   creation, tray icon states, system-language default, language override, theme
-  default and the watchdog/keystate-sync reliability fixes is still pending.
+  default and the watchdog/release-relay/exit-guard reliability fixes is still
+  pending.
 - **Release state**: `v0.1.0` is the released baseline. This work is under
   `## [Unreleased]`; no new tag was cut (agents never tag without an explicit
   human request).
@@ -268,14 +276,21 @@ guard, repeat filter, release pipeline) is supporting implementation.
   after Save, a language-only save does not reload kanata, the system
   light/dark palette is followed, and Microsoft YaHei renders Chinese cleanly.
   Retest rapid hold/release cycles over more than 60 s and confirm the touchpad
-  never stays on after release and the three mouse keys keep working; if any
-  intermittent failure remains, capture `%APPDATA%\enable-touchpad\enable-touchpad.log`
-  with approximate actions and times.
+  never stays on after release, the three mouse keys keep working, and
+  `LControl+Space+Escape` no longer terminates the app. If any intermittent
+  failure remains, capture
+  `%APPDATA%\enable-touchpad\enable-touchpad.log` with approximate actions and
+  times.
   The UI was checked via the Vite preview, not inside WebView2.
 - **No full engine stop**: `Backend::shutdown` turns the touchpad off and stops
   the watchdog, but kanata's hook threads live until process exit. The Tauri
   Quit path exits immediately after shutdown. If library users need to stay
   alive after shutdown, engine teardown must be designed.
+- **No kanata thread supervision**: the built-in `LControl+Space+Escape`
+  process-exit chord is now blocked by the app hook, but a panic in an upstream
+  kanata processing/notification thread still terminates the process under the
+  release `panic = "abort"` profile. A restartable engine would need to
+  uninstall hooks and rebuild the embedded stack; not implemented.
 - **Kanata LGPL/kanata distribution**: release archives still do not include
   kanata source or relinkable objects. Decide compliance, stop distributing
   embedded binaries, or replace the engine later.
@@ -380,10 +395,18 @@ change.
   KeyValue::WakeUp }` through `TcpServer::wakeup_channel`, or waiting for
   `ReloadResult` times out. This was the cause of failed settings saves and
   tray Enable toggles.
-- `windows-sync-keystates yes` in the generated `defcfg` lets kanata clear
-  missed key releases and release keys Windows reports as held. Keep it in
-  both enabled and disabled configs; without it a missed CapsLock or click-key
-  release can leave the mouse layer or a pressed state stuck.
+- Do not enable `windows-sync-keystates` in kanata 1.11. Its keycode-based
+  state check cannot clear a `layer-while-held` state and can release remapped
+  physical layer keys; upstream changed the option's default and semantics in
+  later releases for this reason. The app's own hook instead blocks kanata's
+  `LControl+Space+Escape` process-exit chord (the non-GUI build calls
+  `process::exit`) and relays physical releases for CapsLock and the configured
+  layer keys back into the processing loop. Keep the hook installed after
+  kanata's hook; the 50 ms ordering delay in `start_engine` is intentional.
+- The repeat-filter held-bit table is cleared on layer exit and on config key
+  changes. A held bit with no keydown for more than two seconds is treated as
+  a new press, recovering from a missed key-up instead of eating the next
+  click; Windows' longest normal repeat delay is about one second.
 - Do not count every `SyncOutcome::Corrected` as a failure. Normal rapid
   hold/release cycles correct the touchpad in both directions; only repeated
   corrections for the same desired state without an `InSync` reset (or actual
