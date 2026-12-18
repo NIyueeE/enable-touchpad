@@ -297,16 +297,15 @@ fn load_icons() -> tauri::Result<TrayIcons> {
 }
 
 fn publish_state(app: &AppHandle, state: &AppState, force: bool) {
+    // Serialise the status snapshot, tray update and emit so a poller cannot
+    // overwrite a newer worker update with a stale one. The published guard is
+    // intentionally held across `update_tray` for that reason.
+    let mut published = lock(&state.published);
     let signal = state.current_signal();
-    if force {
-        *lock(&state.published) = Some(signal.clone());
-    } else {
-        let mut published = lock(&state.published);
-        if published.as_ref() == Some(&signal) {
-            return;
-        }
-        *published = Some(signal.clone());
+    if !force && published.as_ref() == Some(&signal) {
+        return;
     }
+    *published = Some(signal.clone());
 
     update_tray(state, &signal, state.backend.is_some());
     if let Err(error) = app.emit(EVENT_BACKEND_STATUS, signal) {

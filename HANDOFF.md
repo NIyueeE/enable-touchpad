@@ -79,8 +79,10 @@ guard, repeat filter, release pipeline) is supporting implementation.
   mouse-layer-active (green) states; tooltips report backend unavailable /
   paused / touchpad unavailable / mouse layer active / active. A 100 ms status
   monitor updates the tray icon and tooltip and emits `backend-status` only
-  when the signal changes. A startup backend failure still leaves a tray and
-  shows the error window.
+  when the signal changes. The `published` guard is held across snapshot, tray
+  update and emit so a poll cannot overwrite a finished worker update and
+  re-disable Enable. A startup backend failure still leaves a tray and shows
+  the error window.
 - **Tauri commands**: `editor_state`, `save_settings`, `quit_app`. Backend
   status (including `layer_active`) is pushed to the window as the
   `backend-status` event. Capability `app/capabilities/settings.json` only
