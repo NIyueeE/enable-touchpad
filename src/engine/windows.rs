@@ -214,6 +214,8 @@ pub struct Engine {
     /// Set by the fallback worker while a held layer is driven through
     /// kanata's global hooks after the settings window lost focus.
     webview_handoff: Arc<AtomicBool>,
+    /// Last effective layer state published to the watchdog.
+    effective_layer: Arc<AtomicBool>,
 }
 
 impl Engine {
@@ -255,6 +257,12 @@ impl Engine {
     #[must_use]
     pub fn webview_handoff_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.webview_handoff)
+    }
+
+    /// Shared last effective mouse-layer state seen by the watchdog.
+    #[must_use]
+    pub fn effective_layer_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.effective_layer)
     }
 }
 
@@ -314,15 +322,16 @@ pub fn start_engine(
     let supervisor_webview_release = Arc::clone(&webview_release_request);
     let webview_handoff = Arc::new(AtomicBool::new(false));
     let supervisor_webview_handoff = Arc::clone(&webview_handoff);
+    let effective_layer = Arc::new(AtomicBool::new(false));
+    let supervisor_effective_layer = Arc::clone(&effective_layer);
     std::thread::spawn(move || {
-        layer_supervisor_loop(
-            port,
-            &layer_events,
-            &supervisor_enabled,
-            &supervisor_webview_layer,
-            &supervisor_webview_release,
-            &supervisor_webview_handoff,
-        );
+        let flags = SupervisorFlags {
+            webview_layer: &supervisor_webview_layer,
+            webview_release: &supervisor_webview_release,
+            webview_handoff: &supervisor_webview_handoff,
+            effective_layer: &supervisor_effective_layer,
+        };
+        layer_supervisor_loop(port, &layer_events, &supervisor_enabled, flags);
     });
     if let Err(error) = std::thread::Builder::new()
         .name("exit-guard-install".to_owned())
@@ -348,6 +357,7 @@ pub fn start_engine(
         webview_layer,
         webview_release_request,
         webview_handoff,
+        effective_layer,
     })
 }
 
@@ -414,13 +424,23 @@ fn run(
 /// notifications, answers periodic current-layer queries and carries the
 /// forced-release command. The query is the authoritative fallback when a
 /// notification is lost; physical `CapsLock` state gates what the watchdog sees.
+#[derive(Clone, Copy)]
+struct SupervisorFlags<'a> {
+    /// Focused-WebView2 fallback layer state.
+    webview_layer: &'a AtomicBool,
+    /// Stray WebView2-observed `CapsLock` release requesting a repair.
+    webview_release: &'a AtomicBool,
+    /// Active focus handoff to kanata's `mouse` default layer.
+    webview_handoff: &'a AtomicBool,
+    /// Last effective layer state published to the watchdog.
+    effective_layer: &'a AtomicBool,
+}
+
 fn layer_supervisor_loop(
     port: u16,
     layer_events: &Sender<LayerEvent>,
     enabled: &AtomicBool,
-    webview_layer: &AtomicBool,
-    webview_release: &AtomicBool,
-    webview_handoff: &AtomicBool,
+    flags: SupervisorFlags<'_>,
 ) {
     let mut supervisor = LayerSupervisor::default();
     loop {
@@ -435,17 +455,10 @@ fn layer_supervisor_loop(
             log::debug!("could not disable Nagle on the layer control socket: {error}");
         }
         log::info!("layer supervisor connected");
-        match supervise_layer_connection(
-            stream,
-            layer_events,
-            enabled,
-            &mut supervisor,
-            webview_layer,
-            webview_release,
-            webview_handoff,
-        ) {
+        match supervise_layer_connection(stream, layer_events, enabled, &mut supervisor, flags) {
             Ok(ConnectionEnd::SinkClosed) => {
                 log::warn!("layer supervisor sink closed; exiting");
+                flags.effective_layer.store(false, Ordering::Release);
                 return;
             }
             Ok(ConnectionEnd::Reconnect) => {}
@@ -454,6 +467,7 @@ fn layer_supervisor_loop(
         // The layer state is unknown while the loopback connection is down;
         // fail safe by reporting inactive until a fresh query answers.
         if let Some(active) = supervisor.disconnected() {
+            flags.effective_layer.store(active, Ordering::Release);
             if layer_events.send(active).is_err() {
                 log::warn!("layer supervisor sink closed; exiting");
                 return;
@@ -470,9 +484,7 @@ fn supervise_layer_connection(
     layer_events: &Sender<LayerEvent>,
     enabled: &AtomicBool,
     supervisor: &mut LayerSupervisor,
-    webview_layer: &AtomicBool,
-    webview_release: &AtomicBool,
-    webview_handoff: &AtomicBool,
+    flags: SupervisorFlags<'_>,
 ) -> std::io::Result<ConnectionEnd> {
     let started = Instant::now();
     let mut writer = stream.try_clone()?;
@@ -488,17 +500,17 @@ fn supervise_layer_connection(
         let now = Instant::now();
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let enabled_now = enabled.load(Ordering::Acquire);
-        if supervisor.set_webview_layer(webview_layer.load(Ordering::Acquire)) {
+        if supervisor.set_webview_layer(flags.webview_layer.load(Ordering::Acquire)) {
             log::info!(
                 "webview fallback mouse layer active={}",
                 supervisor.webview_layer
             );
         }
-        if webview_release.swap(false, Ordering::AcqRel) {
+        if flags.webview_release.swap(false, Ordering::AcqRel) {
             log::info!("webview reported CapsLock release; forcing layer release");
             writer.write_all(REPAIR_MOUSE_LAYER)?;
         }
-        let handoff = webview_handoff.load(Ordering::Acquire);
+        let handoff = flags.webview_handoff.load(Ordering::Acquire);
         if handoff_applied != Some(handoff) {
             writer.write_all(if handoff {
                 CHANGE_LAYER_MOUSE
@@ -525,6 +537,7 @@ fn supervise_layer_connection(
             }
         }
         if let Some(active) = supervisor.update_published(enabled_now) {
+            flags.effective_layer.store(active, Ordering::Release);
             if layer_events.send(active).is_err() {
                 return Ok(ConnectionEnd::SinkClosed);
             }

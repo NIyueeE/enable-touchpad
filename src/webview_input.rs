@@ -107,6 +107,13 @@ pub(crate) trait Output {
     fn set_handoff(&mut self, active: bool);
     /// Number of physical `CapsLock` key-up events observed by the hook.
     fn capslock_keyup_count(&self) -> u64;
+    /// Number of physical key-up events observed for the DOM key `code`.
+    fn keyup_count(&self, code: &str) -> u64;
+    /// Swallow physical key-down/auto-repeat events for `code` until its next
+    /// physical key-up during a handoff.
+    fn set_key_swallow(&mut self, code: &str, swallow: bool);
+    /// Last effective mouse-layer state seen by the watchdog.
+    fn layer_active(&self) -> bool;
     /// Ask the layer supervisor to release a mouse layer when the page saw a
     /// `CapsLock` release without a local hold start.
     fn request_release(&mut self);
@@ -138,6 +145,8 @@ pub(crate) struct FallbackState {
     hold_deadline: Option<Instant>,
     layer_active: bool,
     pressed: [bool; 3],
+    pressed_codes: [Option<String>; 3],
+    pressed_keyups: [u64; 3],
     ignore_caps_events: u8,
     ignore_caps_deadline: Option<Instant>,
     handoff: bool,
@@ -154,6 +163,8 @@ impl FallbackState {
             hold_deadline: None,
             layer_active: false,
             pressed: [false; 3],
+            pressed_codes: [None, None, None],
+            pressed_keyups: [0; 3],
             ignore_caps_events: 0,
             ignore_caps_deadline: None,
             handoff: false,
@@ -224,6 +235,7 @@ impl FallbackState {
             } else {
                 if !self.caps_down {
                     if !self.layer_active {
+                        self.release_all(output);
                         log::info!(
                             "webview fallback CapsLock up without a local hold; requesting layer release"
                         );
@@ -241,17 +253,30 @@ impl FallbackState {
         };
         let index = mouse_index(button);
         if down {
-            if repeat || !self.caps_down || self.pressed[index] {
+            if repeat || self.pressed[index] {
                 return;
             }
-            if !self.layer_active {
+            if !self.caps_down && !self.layer_active && !output.layer_active() {
+                return;
+            }
+            if self.caps_down && !self.layer_active {
                 self.enter_layer(now, output, "click key while CapsLock is held");
             }
             self.pressed[index] = true;
+            self.pressed_codes[index] = Some(code.to_owned());
+            self.pressed_keyups[index] = output.keyup_count(code);
+            if self.handoff {
+                output.set_key_swallow(code, true);
+            }
             output.press_mouse(button);
             log::info!("webview fallback mouse button {button:?} down (key {code})");
         } else if self.pressed[index] {
             self.pressed[index] = false;
+            self.pressed_codes[index] = None;
+            self.pressed_keyups[index] = 0;
+            if self.handoff {
+                output.set_key_swallow(code, false);
+            }
             output.release_mouse(button);
             log::info!("webview fallback mouse button {button:?} up (key {code})");
         }
@@ -338,7 +363,10 @@ impl FallbackState {
 
     /// Whether the fallback is managing any key or layer state.
     pub(crate) fn is_active(&self) -> bool {
-        self.caps_down || self.layer_active || self.handoff
+        self.caps_down
+            || self.layer_active
+            || self.handoff
+            || self.pressed.iter().any(|pressed| *pressed)
     }
 
     /// Hand the still-held layer to kanata's global hook path after the
@@ -347,8 +375,8 @@ impl FallbackState {
         if !self.can_handoff() {
             return;
         }
-        self.release_all(output);
         if output.capslock_keyup_count() != self.capslock_ups_at_press {
+            self.release_all(output);
             self.caps_down = false;
             self.layer_active = false;
             self.hold_deadline = None;
@@ -359,6 +387,9 @@ impl FallbackState {
             log::info!("webview fallback CapsLock release already observed; ending layer");
             return;
         }
+        for code in self.pressed_codes.iter().flatten() {
+            output.set_key_swallow(code, true);
+        }
         self.handoff_keyups = self.capslock_ups_at_press;
         self.handoff = true;
         self.ignore_caps_events = 0;
@@ -367,15 +398,40 @@ impl FallbackState {
         log::info!("webview fallback handed off the held layer to the global hook");
     }
 
+    /// Poll physical key-up observations during a handoff: release each
+    /// fallback-held mouse button when its key is let go, and end the handoff
+    /// when `CapsLock` is released.
+    pub(crate) fn poll_handoff(&mut self, output: &mut impl Output) {
+        if !self.handoff {
+            return;
+        }
+        if output.capslock_keyup_count() != self.handoff_keyups {
+            self.finish_handoff(output);
+            return;
+        }
+        for (index, button) in BUTTONS.into_iter().enumerate() {
+            if !self.pressed[index] {
+                continue;
+            }
+            let Some(code) = self.pressed_codes[index].clone() else {
+                continue;
+            };
+            if output.keyup_count(&code) != self.pressed_keyups[index] {
+                self.pressed[index] = false;
+                self.pressed_codes[index] = None;
+                self.pressed_keyups[index] = 0;
+                output.set_key_swallow(&code, false);
+                output.release_mouse(button);
+                log::info!(
+                    "webview fallback released handed-off mouse button {button:?} (key {code})"
+                );
+            }
+        }
+    }
+
     /// Whether the worker should poll for a physical `CapsLock` release.
     pub(crate) fn handoff_active(&self) -> bool {
         self.handoff
-    }
-
-    /// Hook key-up count captured when the handoff began.
-    #[cfg(windows)]
-    pub(crate) fn handoff_keyup_base(&self) -> u64 {
-        self.handoff_keyups
     }
 
     /// Finish a handoff after the hook observed the physical `CapsLock`
@@ -415,6 +471,12 @@ impl FallbackState {
         for (index, button) in BUTTONS.into_iter().enumerate() {
             if self.pressed[index] {
                 self.pressed[index] = false;
+                if let Some(code) = self.pressed_codes[index].take()
+                    && self.handoff
+                {
+                    output.set_key_swallow(&code, false);
+                }
+                self.pressed_keyups[index] = 0;
                 output.release_mouse(button);
                 log::info!("webview fallback released held mouse button {button:?}");
             }
@@ -563,9 +625,7 @@ fn run_worker<O: Output>(receiver: &Receiver<Command>, config: FallbackConfig, m
                 state.tick(now, &mut output);
             }
         }
-        if state.handoff_active() && output.capslock_keyup_count() != state.handoff_keyup_base() {
-            state.finish_handoff(&mut output);
-        }
+        state.poll_handoff(&mut output);
     }
 }
 
@@ -575,6 +635,7 @@ struct WindowsOutput {
     layer: Arc<AtomicBool>,
     release_requested: Arc<AtomicBool>,
     handoff: Arc<AtomicBool>,
+    effective_layer: Arc<AtomicBool>,
 }
 
 #[cfg(windows)]
@@ -619,6 +680,20 @@ impl Output for WindowsOutput {
         etp_ffi::exit_guard::capslock_keyup_count()
     }
 
+    fn keyup_count(&self, code: &str) -> u64 {
+        crate::keys::code_to_vk(code).map_or(0, etp_ffi::exit_guard::keyup_count)
+    }
+
+    fn set_key_swallow(&mut self, code: &str, swallow: bool) {
+        if let Some(vk) = crate::keys::code_to_vk(code) {
+            etp_ffi::exit_guard::set_swallow_keydown(vk, swallow);
+        }
+    }
+
+    fn layer_active(&self) -> bool {
+        self.effective_layer.load(Ordering::Acquire)
+    }
+
     fn request_release(&mut self) {
         self.release_requested.store(true, Ordering::Release);
     }
@@ -631,6 +706,7 @@ pub(crate) fn spawn_windows(
     layer: Arc<AtomicBool>,
     release_requested: Arc<AtomicBool>,
     handoff: Arc<AtomicBool>,
+    effective_layer: Arc<AtomicBool>,
 ) -> FallbackHandle {
     FallbackHandle::spawn(
         config,
@@ -638,6 +714,7 @@ pub(crate) fn spawn_windows(
             layer,
             release_requested,
             handoff,
+            effective_layer,
         },
     )
 }
@@ -646,6 +723,7 @@ pub(crate) fn spawn_windows(
 mod tests {
     use super::{FallbackConfig, FallbackState, MouseButton, Output};
     use crate::config::AppConfig;
+    use std::collections::HashMap;
     use std::time::{Duration, Instant};
 
     #[derive(Debug, PartialEq, Eq)]
@@ -655,13 +733,16 @@ mod tests {
         Release(MouseButton),
         CapsTap,
         Handoff(bool),
+        Swallow(String, bool),
         ReleaseRequest,
     }
 
     #[derive(Default)]
     struct RecordingOutput {
         actions: Vec<Action>,
-        keyups: u64,
+        capslock_keyups: u64,
+        keyups: HashMap<String, u64>,
+        effective_layer_active: bool,
     }
 
     impl Output for RecordingOutput {
@@ -686,7 +767,19 @@ mod tests {
         }
 
         fn capslock_keyup_count(&self) -> u64 {
-            self.keyups
+            self.capslock_keyups
+        }
+
+        fn keyup_count(&self, code: &str) -> u64 {
+            self.keyups.get(code).copied().unwrap_or(0)
+        }
+
+        fn set_key_swallow(&mut self, code: &str, swallow: bool) {
+            self.actions.push(Action::Swallow(code.to_owned(), swallow));
+        }
+
+        fn layer_active(&self) -> bool {
+            self.effective_layer_active
         }
 
         fn request_release(&mut self) {
@@ -804,7 +897,7 @@ mod tests {
                 Action::Layer(true),
                 Action::CapsTap,
                 Action::Press(MouseButton::Middle),
-                Action::Release(MouseButton::Middle),
+                Action::Swallow("KeyW".to_owned(), true),
                 Action::Handoff(true),
             ]
         );
@@ -815,8 +908,10 @@ mod tests {
                 Action::Layer(true),
                 Action::CapsTap,
                 Action::Press(MouseButton::Middle),
-                Action::Release(MouseButton::Middle),
+                Action::Swallow("KeyW".to_owned(), true),
                 Action::Handoff(true),
+                Action::Swallow("KeyW".to_owned(), false),
+                Action::Release(MouseButton::Middle),
                 Action::Handoff(false),
                 Action::Layer(false),
             ]
@@ -832,7 +927,7 @@ mod tests {
         let mut output = RecordingOutput::default();
         state.key("CapsLock", true, false, at(base, 0), &mut output);
         state.tick(at(base, 200), &mut output);
-        output.keyups = 1;
+        output.capslock_keyups = 1;
         state.start_handoff(&mut output);
         assert!(!state.handoff_active());
         assert!(!state.is_active());
@@ -912,5 +1007,84 @@ mod tests {
         let mut output = RecordingOutput::default();
         state.key("CapsLock", false, false, at(base, 0), &mut output);
         assert_eq!(output.actions, [Action::ReleaseRequest]);
+    }
+
+    #[test]
+    fn handoff_keeps_a_held_button_until_its_key_is_released() {
+        let base = Instant::now();
+        let mut state = FallbackState::new(config(true));
+        let mut output = RecordingOutput::default();
+        state.key("CapsLock", true, false, at(base, 0), &mut output);
+        state.tick(at(base, 200), &mut output);
+        state.key("KeyQ", true, false, at(base, 210), &mut output);
+        output.actions.clear();
+        state.start_handoff(&mut output);
+        assert_eq!(
+            output.actions,
+            [
+                Action::Swallow("KeyQ".to_owned(), true),
+                Action::Handoff(true),
+            ]
+        );
+        output.actions.clear();
+        output.keyups.insert("KeyQ".to_owned(), 1);
+        state.poll_handoff(&mut output);
+        assert_eq!(
+            output.actions,
+            [
+                Action::Swallow("KeyQ".to_owned(), false),
+                Action::Release(MouseButton::Left),
+            ]
+        );
+        assert!(state.handoff_active());
+
+        output.actions.clear();
+        output.capslock_keyups = 1;
+        state.poll_handoff(&mut output);
+        assert!(!state.handoff_active());
+        assert_eq!(
+            output.actions,
+            [Action::Handoff(false), Action::Layer(false)]
+        );
+    }
+
+    #[test]
+    fn external_kanata_layer_clicks_use_page_fallback_buttons() {
+        let base = Instant::now();
+        let mut state = FallbackState::new(config(true));
+        let mut output = RecordingOutput {
+            effective_layer_active: true,
+            ..RecordingOutput::default()
+        };
+        state.key("KeyQ", true, false, at(base, 0), &mut output);
+        state.key("KeyQ", false, false, at(base, 30), &mut output);
+        assert_eq!(
+            output.actions,
+            [
+                Action::Press(MouseButton::Left),
+                Action::Release(MouseButton::Left),
+            ]
+        );
+        assert!(!state.is_active());
+
+        output.actions.clear();
+        output.effective_layer_active = false;
+        state.key("KeyQ", true, false, at(base, 40), &mut output);
+        assert_eq!(output.actions, []);
+    }
+
+    #[test]
+    fn focus_loss_releases_an_external_layer_button_without_turning_off_the_layer() {
+        let base = Instant::now();
+        let mut state = FallbackState::new(config(true));
+        let mut output = RecordingOutput {
+            effective_layer_active: true,
+            ..RecordingOutput::default()
+        };
+        state.key("KeyQ", true, false, at(base, 0), &mut output);
+        assert!(state.is_active());
+        output.actions.clear();
+        state.cancel(&mut output);
+        assert_eq!(output.actions, [Action::Release(MouseButton::Left)]);
     }
 }

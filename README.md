@@ -122,11 +122,10 @@ defaults on first run:
   intercept the OS CapsLock toggle before Windows applies it, holding
   `CapsLock` briefly toggles the OS state until the layer opens, when the
   fallback toggles it back. If focus leaves the settings window during a hold,
-  the layer is handed to kanata's global hook path and ends when the hook sees
-  `CapsLock` released; that handoff cannot work while focus is on another
-  Chromium window, where Windows may still suppress the hook. A fallback click
-  that moves focus is sent as a short click because its synthesized buttons are
-  released during the handoff.
+  the layer is handed to kanata's global hook path. A mouse button already held
+  by the fallback stays down until the hook sees its key released, and
+  `CapsLock` release ends the handoff. That handoff cannot work while focus is
+  on another Chromium window, where Windows may still suppress the hook.
 - Linux and macOS artifacts are stubs produced for the shared release matrix.
 
 ## Quick start

@@ -147,9 +147,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mouse buttons directly, restores the CapsLock toggle as soon as the layer
   opens, and hands an active hold to kanata's global hook path when focus moves
   away, ending it on the physical CapsLock release observed by the exit guard.
-  Focus loss before the layer opens and disabling still cancel cleanly. A
-  stray `CapsLock` release while focused also repairs a layer that started
-  before focus moved to the settings window.
+  A held fallback mouse button stays down across the handoff until the guard
+  observes that key released; key-down auto-repeats for the held keys are
+  swallowed so kanata does not create duplicate presses. Click keys also work
+  in the focused page when the layer was already active from a hold started
+  elsewhere. Focus loss before the layer opens and disabling still cancel
+  cleanly. A stray `CapsLock` release while focused also repairs a layer that
+  started before focus moved to the settings window.
 - **Unsafe and waiver surface** — removed the secondary auto-repeat filter and
   release relay, eliminating their shared locks and held-bit state from the
   low-level hook path. Display-language detection now uses `sys-locale`

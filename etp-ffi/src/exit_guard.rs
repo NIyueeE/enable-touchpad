@@ -7,17 +7,23 @@
 //! *after* kanata's, so it sees keyboard input first and swallows the key-down
 //! that would complete the chord.
 //!
-//! The hook does no allocations, locking, logging or input injection. It only
-//! asks Windows for the physical state of the other two chord keys and calls
-//! `CallNextHookEx` for every event it does not block. That keeps the callback
-//! far inside Windows' low-level-hook timeout and makes the physical key state
-//! authoritative, so a missed key-up cannot leave Escape permanently blocked.
+//! The hook does no allocations, locking, logging or input injection. It asks
+//! Windows for the physical state of the other two chord keys, updates
+//! lock-free tracking state and calls `CallNextHookEx` for every event it does
+//! not block. That keeps the callback far inside Windows' low-level-hook
+//! timeout and makes the physical key state authoritative, so a missed key-up
+//! cannot leave Escape permanently blocked.
 //!
 //! The hook also records the physical `CapsLock` down/up state for the engine
 //! supervisor, using only atomics in the callback. [`capslock_observation`]
 //! is the event-driven source for turning the touchpad off and repairing a
 //! layer that outlived the key; [`capslock_hardware_is_down`] is a separate
 //! diagnostic comparison.
+//!
+//! Per-virtual-key key-up counts and optional swallow-key-down-until-key-up
+//! flags let the focused-WebView2 fallback release a held mouse button after
+//! focus moves to a native window without letting kanata misread auto-repeat
+//! as a fresh key press.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
@@ -49,6 +55,17 @@ static CAPSLOCK_TRANSITIONS: AtomicU64 = AtomicU64::new(0);
 /// transition count, this advances even when the matching key-down was missed
 /// while a Chromium window held focus.
 static CAPSLOCK_KEYUPS: AtomicU64 = AtomicU64::new(0);
+/// Number of tracked virtual keys (0 through 255).
+const TRACKED_VK_COUNT: usize = 256;
+/// Monotonic physical key-up counts per virtual key, used by the WebView2
+/// fallback to release a mouse button whose key-up happened after focus left.
+static KEYUP_COUNTS: [AtomicU64; TRACKED_VK_COUNT] =
+    [const { AtomicU64::new(0) }; TRACKED_VK_COUNT];
+/// Virtual keys whose key-down/auto-repeat events are swallowed until their
+/// next physical key-up. The key-up itself is recorded and passed through so
+/// the OS does not see a stuck key.
+static SWALLOW_UNTIL_KEYUP: [AtomicBool; TRACKED_VK_COUNT] =
+    [const { AtomicBool::new(false) }; TRACKED_VK_COUNT];
 
 /// Event-driven physical `CapsLock` state observed by the exit-guard hook.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -117,6 +134,29 @@ pub fn capslock_keyup_count() -> u64 {
     CAPSLOCK_KEYUPS.load(Ordering::Acquire)
 }
 
+/// Number of physical key-up events observed for virtual key `vk`.
+///
+/// This also counts a key-up whose key-down was missed while a Chromium
+/// window suppressed low-level hooks.
+#[must_use]
+pub fn keyup_count(vk: u16) -> u64 {
+    KEYUP_COUNTS
+        .get(usize::from(vk))
+        .map_or(0, |counter| counter.load(Ordering::Acquire))
+}
+
+/// Swallow physical key-down and auto-repeat events for `vk` until its next
+/// physical key-up, which is recorded and passed through.
+///
+/// The WebView2 fallback uses this during focus handoff for click keys that
+/// were already down when the settings window lost focus, so kanata does not
+/// misread an auto-repeat as a fresh press.
+pub fn set_swallow_keydown(vk: u16, swallow: bool) {
+    if let Some(flag) = SWALLOW_UNTIL_KEYUP.get(usize::from(vk)) {
+        flag.store(swallow, Ordering::Release);
+    }
+}
+
 /// Whether physical `CapsLock` is currently held down according to Windows'
 /// asynchronous hardware state. Used for diagnostics only.
 ///
@@ -139,6 +179,26 @@ fn observe_capslock(vk: u32, down: bool) {
     }
     if !down {
         let _ = CAPSLOCK_KEYUPS.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+/// Index into the per-key tracking arrays when `vk` is in range.
+fn tracked_index(vk: u32) -> Option<usize> {
+    usize::try_from(vk)
+        .ok()
+        .filter(|index| *index < TRACKED_VK_COUNT)
+}
+
+/// Whether a physical key-down for `vk` is armed to be swallowed.
+fn swallow_keydown(vk: u32) -> bool {
+    tracked_index(vk).is_some_and(|index| SWALLOW_UNTIL_KEYUP[index].load(Ordering::Acquire))
+}
+
+/// Record one physical key-up and disarm any swallow armed for that key.
+fn record_physical_keyup(vk: u32) {
+    if let Some(index) = tracked_index(vk) {
+        let _ = KEYUP_COUNTS[index].fetch_add(1, Ordering::AcqRel);
+        SWALLOW_UNTIL_KEYUP[index].store(false, Ordering::Release);
     }
 }
 
@@ -225,11 +285,15 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         if !injected {
             let message = u32::try_from(wparam).unwrap_or_default();
             if matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN) {
+                if swallow_keydown(info.vkCode) {
+                    return 1;
+                }
                 observe_capslock(info.vkCode, true);
                 if completes_exit_chord(info.vkCode) {
                     return 1;
                 }
             } else if matches!(message, WM_KEYUP | WM_SYSKEYUP) {
+                record_physical_keyup(info.vkCode);
                 observe_capslock(info.vkCode, false);
             }
         }
@@ -243,7 +307,7 @@ mod tests {
     use super::{
         CAPSLOCK_DOWN, CAPSLOCK_KEYUPS, CAPSLOCK_SEEN, CAPSLOCK_TRANSITIONS, VK_CAPITAL, VK_ESCAPE,
         VK_LCONTROL, VK_SPACE, capslock_keyup_count, capslock_observation, completes_exit_chord,
-        observe_capslock,
+        keyup_count, observe_capslock, record_physical_keyup, set_swallow_keydown, swallow_keydown,
     };
     use std::sync::atomic::Ordering;
 
@@ -284,5 +348,15 @@ mod tests {
                 transitions: 2,
             }
         );
+    }
+
+    #[test]
+    fn per_key_keyup_tracking_disarms_the_swallow() {
+        let vk = 0xFE_u16;
+        set_swallow_keydown(vk, true);
+        assert!(swallow_keydown(u32::from(vk)));
+        record_physical_keyup(u32::from(vk));
+        assert_eq!(keyup_count(vk), 1);
+        assert!(!swallow_keydown(u32::from(vk)));
     }
 }

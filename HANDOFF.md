@@ -91,8 +91,10 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   (retried every 500 ms) and logs the repair. A WebView2 focus handoff reuses
   the same control connection to send `ChangeLayer mouse`/`base` while the
   worker keeps the fallback layer flag set. A dropped connection reports off
-  until a fresh query answers. Hardware state is logged only as a diagnostic
-  comparison.
+  until a fresh query answers. The last effective state is also mirrored in a
+  shared flag so the fallback worker can accept click keys while the settings
+  window is focused during an external kanata-layer hold. Hardware state is
+  logged only as a diagnostic comparison.
 - **Focused WebView2 fallback**: Windows can stop delivering `WH_KEYBOARD_LL`
   callbacks while a Chromium/WebView2 window is foreground. The settings page
   installs capture-phase key listeners in the native runtime and forwards
@@ -102,17 +104,23 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   fallback layer and immediately sends one synthetic `CapsLock` tap to restore
   the OS toggle; page echoes of that tap are ignored by count (150 ms cap), and
   a quick tap below the delay leaves the native toggle alone. Click keys
-  press/release mouse buttons through `etp-ffi::webview` `SendInput`. If focus
-  leaves while the layer is held, the worker releases its own synthesized
-  buttons, keeps `caps_down`, and sets the engine handoff flag; the supervisor
-  sends kanata `ChangeLayer mouse`, and the worker ends the handoff when the
-  exit guard's physical `CapsLock` key-up counter advances (or the page
-  forwards the key-up if focus returns), then sends `ChangeLayer base`. Focus
-  loss before the layer opens, disabling and shutdown cancel and release;
-  binding changes release pressed buttons. A stray `CapsLock` key-up without a
-  local hold still sends a repair request. While the fallback layer flag is
-  set, the supervisor bypasses the hook-release gate and does not run the
-  stuck-layer repair. The fallback is disabled in the Vite preview.
+  press/release mouse buttons through `etp-ffi::webview` `SendInput`. The
+  worker also accepts click keys from the focused page when kanata's effective
+  layer is already active (an external hold whose focus moved into settings)
+  instead of requiring its own `CapsLock` state. If focus leaves while a
+  fallback hold is active, the worker keeps `caps_down`, keeps its synthesized
+  mouse buttons down, arms the exit-guard hook to swallow key-down/repeat
+  events for those held click keys until their next key-up, and sets the engine
+  handoff flag; the supervisor sends kanata `ChangeLayer mouse`. The worker
+  polls the exit guard's per-key key-up counts, releases each mouse button when
+  its key is let go, and ends the handoff when the physical `CapsLock` key-up
+  counter advances (or the page forwards the release if focus returns), then
+  sends `ChangeLayer base`. Focus loss before the layer opens, disabling and
+  shutdown cancel and release; binding changes release pressed buttons. A
+  stray `CapsLock` key-up without a local hold still sends a repair request.
+  While the fallback layer flag is set, the supervisor bypasses the
+  hook-release gate and does not run the stuck-layer repair. The fallback is
+  disabled in the Vite preview.
 - **Exit guard**: the only low-level keyboard hook is a lock-free, allocation-free
   callback installed by a dedicated installer thread 500 ms after engine
   readiness (LL hooks run newest-first, so it runs before kanata's hook). It
@@ -120,9 +128,13 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   `LControl+Space+Escape` chord, because the non-GUI build calls
   `process::exit`, and atomically records `CapsLock` down/up events for the
   supervisor plus a monotonic physical `CapsLock` key-up count (used to end a
-  focused-WebView2 handoff even when the hook missed the key-down). Chord
-  checks use `GetAsyncKeyState`, so stale tracked bits cannot leave Escape
-  blocked. It performs no logging, locking or injection.
+  focused-WebView2 handoff even when the hook missed the key-down). It also
+  keeps per-virtual-key physical key-up counts and an armable
+  swallow-key-down-until-key-up flag for fallback handoff: swallowed
+  key-down/repeats return 1, while the key-up is counted, disarmed and passed
+  through so the OS does not see a stuck key. Chord checks use
+  `GetAsyncKeyState`, so stale tracked bits cannot leave Escape blocked. The
+  hook callback still performs no logging, locking or injection.
   The 500 ms ordering delay is best-effort because kanata exposes no
   hook-readiness signal; installation retries every 2 s if it fails, while
   the layer supervisor starts immediately. The tray Quit remains the
@@ -226,7 +238,7 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   `assets/**` is no longer docs-only because the app uses assets at build and
   runtime.
 - **Verification this session**: `just verify` passed (Linux, 2026-12-19;
-  16 frontend tests, 43 backend tests plus the CLI smoke test, strict clippy and
+  16 frontend tests, 46 backend tests plus the CLI smoke test, strict clippy and
   frontend check/build); `just check` passed end to end (fast and heavy hooks);
   `just deps` passed (cargo audit/deny and pnpm audit clean; cargo deny reports
   duplicate-version warnings); `just build-release` passed (Linux stub),
@@ -341,8 +353,12 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   the hook. The focused page forwards keys and the backend drives the layer
   and mouse output, restoring `CapsLock` when the layer opens and handing a
   still-held layer to kanata's `ChangeLayer mouse` when focus leaves. The exit
-  guard's physical `CapsLock` key-up count ends the handoff. A second Chromium
-  window can still suppress the hook, so that handoff is not guaranteed there.
+  guard's physical `CapsLock` key-up count ends the handoff, while held fallback
+  mouse buttons stay down until their own key-up counts advance; the hook
+  swallows key-down/repeat events for those held click keys until the key-up.
+  Page click keys are also accepted when kanata's effective layer is active from
+  a hold started outside the settings window. A second Chromium window can
+  still suppress the hook, so that handoff is not guaranteed there.
 - **Tray and layer feedback**: `BackendStatus` exposes `layer_active`; the app
   polls status every 100 ms (well below tray-icon latency needs) and emits only
   changes. The three images are generated by `assets/make_icons.py`: base
@@ -399,13 +415,16 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   Confirm focus loss before the layer opens cancels it. Confirm focus loss
   after the layer opens hands off instead: click a native window while holding
   `CapsLock`, verify the layer stays active and Q/W/E still click there, then
-  release `CapsLock` in that native window and verify the layer ends, the
-  touchpad turns off, and there is no net CapsLock toggle. Confirm moving focus
-  to another Chromium window still exhibits the suppressed-hook limitation,
-  and that the fallback click that changes focus completes as a short click.
-  Confirm no global hook log lines are required for the focused path, and that
-  a hold started outside the settings window still releases if the key is let
-  go after focus moves to it. Real Windows hardware testing is still pending.
+  hold Q across the focus change and confirm the button stays down until Q is
+  released (including past the auto-repeat delay), with no duplicate repeats.
+  Release `CapsLock` in that native window and verify the layer ends, the
+  touchpad turns off, and there is no net CapsLock toggle. Confirm a hold
+  started in another native window keeps its layer when focus moves into
+  settings and Q/W/E then click there. Confirm moving focus to another Chromium
+  window still exhibits the suppressed-hook limitation. Confirm no global hook
+  log lines are required for the focused path, and that a hold started outside
+  the settings window still releases if the key is let go after focus moves to
+  it. Real Windows hardware testing is still pending.
 - **No full engine stop**: `Backend::shutdown` turns the touchpad off and stops
   the watchdog, but kanata's hook threads live until process exit. The Tauri
   Quit path exits immediately after shutdown. If library users need to stay
@@ -560,15 +579,21 @@ change.
   by count with a 150 ms cap). The initial press still toggles CapsLock until
   the layer opens, because the fallback cannot intercept the toggle before
   Windows applies it. A quick tap never enters the layer and keeps the native
-  toggle. If focus leaves while the layer is held, the worker releases its
-  synthesized buttons, keeps the layer active, and the supervisor sends
-  `ChangeLayer mouse` so kanata can map Q/W/E in the new native window; the
-  exit guard's physical `CapsLock` key-up count ends the handoff and sends
-  `ChangeLayer base`. Focus loss before the layer opens, disabling and
-  shutdown still cancel and release. A second Chromium foreground window can
-  still suppress the hook, so its clicks and final release may not be seen.
-  Releasing fallback buttons at handoff makes the click that changes focus a
-  short click; drags spanning the focus change are not preserved.
+  toggle. If focus leaves while the layer is held, the worker keeps its
+  synthesized buttons down and its layer active, arms the exit guard to swallow
+  key-down/repeat events for those held click keys until their next key-up, and
+  the supervisor sends `ChangeLayer mouse` so kanata maps new Q/W/E presses in
+  the new native window. The worker polls the exit guard's per-key key-up
+  counts and releases each fallback mouse button when its key is let go; the
+  physical `CapsLock` key-up count ends the handoff and sends `ChangeLayer
+  base`. Focus loss before the layer opens, disabling and shutdown still cancel
+  and release. If the focused page receives click keys while kanata's effective
+  layer is already active (a hold started elsewhere), the worker synthesizes
+  those buttons even without local `CapsLock` state. A second Chromium
+  foreground window can still suppress the hook, so its clicks and final
+  release may not be seen. If a focused-page failure logs no `webview_key`
+  events at all, check whether the WebView content actually has keyboard focus;
+  window focus alone is not proof.
 - Keep the `webview_key` Tauri command synchronous; key-down/key-up ordering
   is required, and an async command could reorder events across the runtime.
   Tauri injects `State` by value, hence the function-local `expect` for

@@ -75,6 +75,7 @@ impl Backend {
             engine.webview_layer_flag(),
             engine.webview_release_flag(),
             engine.webview_handoff_flag(),
+            engine.effective_layer_flag(),
         );
         log::info!(
             "backend started (feature_enabled={})",
