@@ -9,18 +9,18 @@
 | `src/config.rs` | `AppConfig` (including `feature_enabled`), `Settings` (delay, keys, language), validation, canonical key names and `config.json` first-run creation/load/save |
 | `src/error.rs` | shared `BackendError` type |
 | `src/keys.rs` | bindable-key allowlist, W3C/legacy name resolution and Windows VK mapping |
-| `src/generator.rs` | kanata generator: tap/hold CapsLock, mouse layer, and the disabled pass-through config |
+| `src/generator.rs` | kanata generator: tap/hold CapsLock, virtual-key mouse layer with a forced-release repair action, and the disabled pass-through config |
 | `src/paths.rs` | portable user data-directory resolution |
 | `src/logging.rs` | file logging setup, executable-directory fallback and log path |
 | `src/instance.rs` | single-instance guard backed by an OS file lock |
 | `src/engine/mod.rs` | engine boundary, compile-time platform selection and `LayerEvent` |
-| `src/engine/windows.rs` | embedded kanata, dynamic loopback control port, confirmed reloads, key-release relay and lazy hook install |
+| `src/engine/windows.rs` | embedded kanata, dynamic loopback control port, confirmed reloads, layer supervisor with physical CapsLock checks and stuck-layer repair |
 | `src/engine/unsupported.rs` | non-Windows engine placeholder |
 | `src/touchpad/mod.rs` | the only platform seam: `Touchpad` trait, `SyncOutcome`, compile-time `current()` |
 | `src/touchpad/windows.rs` | Windows 11 precision-touchpad query and Ctrl+Win+F24 chord control |
 | `src/touchpad/unsupported.rs` | non-Windows touchpad placeholder |
 | `src/watchdog.rs` | managed desired-state policy, settle guard, failure backoff and final off cleanup |
-| `etp-ffi/` | Windows-only FFI leaf: touchpad state, chord injection, auto-repeat filter, exit-chord guard/release relay, hidden-console guard and display-language lookup |
+| `etp-ffi/` | Windows-only FFI leaf: touchpad state, chord injection, exit-chord keyboard guard and hidden-console guard |
 | `app/Cargo.toml` | product package `enable-touchpad`; Tauri dependencies are Windows-only |
 | `app/src/main.rs` | product entry point: version flag, Windows Tauri launch, non-Windows stub |
 | `app/src/app.rs` | localized tray menu/tooltips, settings window, single-instance callback, Tauri commands and backend state bridge |

@@ -24,6 +24,8 @@ const SETTLE_MS: u64 = 400;
 const FAILURE_BACKOFF_THRESHOLD: u8 = 3;
 /// How long idle corrections are paused after repeated failures.
 const FAILURE_BACKOFF_MS: u64 = 60_000;
+/// Turning the touchpad off is the safe direction; never pause it for long.
+const SAFE_FAILURE_BACKOFF_MS: u64 = 2_000;
 /// Bound on the final off cleanup when the feature is disabled.
 const DISABLE_CLEANUP_TIMEOUT_MS: u64 = 2_500;
 
@@ -238,7 +240,7 @@ impl<T: Touchpad> Watchdog<T> {
                 let correction = u8::from(desired) + 1;
                 let previous = self.last_correction.swap(correction, Ordering::Relaxed);
                 if previous == correction {
-                    self.record_failure(now);
+                    self.record_failure(desired, now);
                 } else {
                     self.consecutive_failures.store(0, Ordering::Relaxed);
                 }
@@ -254,7 +256,7 @@ impl<T: Touchpad> Watchdog<T> {
             Err(error) => {
                 self.record_attempt(now);
                 log::error!("touchpad sync failed: {error}");
-                self.record_failure(now);
+                self.record_failure(desired, now);
                 SyncAttempt::Failed
             }
         }
@@ -264,15 +266,19 @@ impl<T: Touchpad> Watchdog<T> {
         self.last_attempt_ms.store(now, Ordering::Relaxed);
     }
 
-    fn record_failure(&self, now: u64) {
+    fn record_failure(&self, desired: bool, now: u64) {
         let failures = self.consecutive_failures.fetch_add(1, Ordering::Relaxed) + 1;
         if failures >= FAILURE_BACKOFF_THRESHOLD {
             self.consecutive_failures.store(0, Ordering::Relaxed);
-            self.backoff_until_ms
-                .store(now + FAILURE_BACKOFF_MS, Ordering::Relaxed);
+            let (delay, seconds) = if desired {
+                (FAILURE_BACKOFF_MS, FAILURE_BACKOFF_MS / 1_000)
+            } else {
+                (SAFE_FAILURE_BACKOFF_MS, SAFE_FAILURE_BACKOFF_MS / 1_000)
+            };
+            self.backoff_until_ms.store(now + delay, Ordering::Relaxed);
             log::warn!(
                 "touchpad sync failed or did not stick after {failures} attempts; \
-                 pausing idle retries for 60s"
+                 pausing idle retries for {seconds}s"
             );
         }
     }
@@ -308,7 +314,10 @@ fn now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{FAILURE_BACKOFF_THRESHOLD, SyncAttempt, SyncOutcome, Touchpad, Watchdog};
+    use super::{
+        FAILURE_BACKOFF_THRESHOLD, SAFE_FAILURE_BACKOFF_MS, SyncAttempt, SyncOutcome, Touchpad,
+        Watchdog, now_ms,
+    };
     use crate::error::BackendError;
     use std::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex};
@@ -376,6 +385,19 @@ mod tests {
         assert!(watchdog.backoff_until_ms.load(Ordering::Relaxed) > 0);
         watchdog.last_attempt_ms.store(0, Ordering::Relaxed);
         assert_eq!(watchdog.sync_locked(true), SyncAttempt::Deferred);
+    }
+
+    #[test]
+    fn turning_off_uses_only_a_short_backoff() {
+        let (watchdog, _) = mock(SyncOutcome::Corrected);
+        watchdog.layer_active.store(false, Ordering::Relaxed);
+        for _ in 0..=usize::from(FAILURE_BACKOFF_THRESHOLD) {
+            watchdog.last_attempt_ms.store(0, Ordering::Relaxed);
+            assert_eq!(watchdog.sync_locked(false), SyncAttempt::Corrected);
+        }
+        let backoff_until = watchdog.backoff_until_ms.load(Ordering::Relaxed);
+        assert!(backoff_until > 0);
+        assert!(backoff_until <= now_ms().saturating_add(SAFE_FAILURE_BACKOFF_MS));
     }
 
     #[test]

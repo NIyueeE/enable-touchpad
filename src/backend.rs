@@ -61,7 +61,7 @@ impl Backend {
         log::info!("single-instance lock acquired");
         let config = config::load_or_init();
         let watchdog = Arc::new(Watchdog::new(touchpad::current(), config.feature_enabled));
-        let (layer_tx, layer_rx) = std::sync::mpsc::sync_channel(8);
+        let (layer_tx, layer_rx) = std::sync::mpsc::channel();
         let engine = engine::start_engine(&config, layer_tx)?;
         watchdog.enforce_now();
         let watchdog_thread = watchdog::spawn(Arc::clone(&watchdog), layer_rx);

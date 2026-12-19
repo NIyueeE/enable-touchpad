@@ -19,7 +19,9 @@ The root backend and the Tauri app inherit the same strict table from
 The pre-commit hook also passes `-D warnings`, so every warning above,
 including `missing_docs` and `todo`, becomes a hard error at commit time. The
 Windows-only FFI crate keeps its own narrow exception table: `unsafe_code` is
-`deny` there so each mandatory FFI block can carry its own safety comment.
+`deny` there so each mandatory FFI function carries a function-local
+`#[expect(unsafe_code)]` with a safety reason; the expectation warns if the
+call disappears and the waiver becomes stale.
 
 ## Frontend
 

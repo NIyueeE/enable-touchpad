@@ -1,11 +1,12 @@
 //! Minimal Win32 FFI surface for enable-touchpad: the precision-touchpad
-//! state query, the soft-toggle chord injection and the auto-repeat filter.
+//! state query, the soft-toggle chord injection, and the emergency-exit
+//! keyboard guard.
 #![cfg(windows)]
 //!
-//! This lives in its own crate because the root crate sets the crate lint
-//! `unsafe_code = "forbid"`, which cannot be relaxed per-module
-//! (rustc E0453). Every `unsafe` use in this crate carries its own safety
-//! argument.
+//! This lives in its own crate because the workspace root forbids unsafe code.
+//! This leaf crate denies it too, but every unavoidable Win32 call is isolated
+//! in a small safe function with its own safety argument and an `expect`
+//! attribute that expires if the call disappears.
 //!
 //! The touchpad state API is the Windows 11 `TOUCHPAD_PARAMETERS_V1` struct
 //! from `WinUser.h`. Callers treat [`TouchpadStateError`] as "state control
@@ -78,12 +79,8 @@ pub mod chord;
 /// Hidden-console guard for kanata's Windows hook startup.
 pub mod console;
 
-/// Windows display-language lookup for the tray and settings UI.
-pub mod locale;
-
-/// Auto-repeat filter for the mouse-layer keys (second LL hook, junior to
-/// kanata's).
-pub mod repeat_filter;
+/// Emergency-exit keyboard guard.
+pub mod exit_guard;
 
 /// Read whether the precision touchpad is currently enabled.
 ///
@@ -95,7 +92,10 @@ pub mod repeat_filter;
 /// Returns [`TouchpadStateError::NoTouchpad`] when no precision touchpad is
 /// present and [`TouchpadStateError::SpiUnavailable`] when the OS rejects the
 /// query.
-#[allow(unsafe_code)]
+#[expect(
+    unsafe_code,
+    reason = "SystemParametersInfoW reads the Windows 11 touchpad parameters"
+)]
 pub fn touchpad_enabled() -> Result<bool, TouchpadStateError> {
     let mut params = TouchpadParametersV1 {
         version_number: TOUCHPAD_PARAMETERS_VERSION_1,
@@ -110,7 +110,7 @@ pub fn touchpad_enabled() -> Result<bool, TouchpadStateError> {
         right_click_zone_width: 0,
         right_click_zone_height: 0,
     };
-    let size = u32::try_from(size_of::<TouchpadParametersV1>()).unwrap_or_default();
+    let size = TOUCHPAD_PARAMETERS_V1_SIZE;
     // SAFETY: `params` is a fully initialised 44-byte struct and the API only
     // writes into it. On failure the API leaves the struct untouched and
     // returns 0.
@@ -130,3 +130,6 @@ pub fn touchpad_enabled() -> Result<bool, TouchpadStateError> {
     }
     Ok(params.status_bits & BIT_TOUCHPAD_ENABLED != 0)
 }
+
+/// Size of `TOUCHPAD_PARAMETERS_V1` passed to `SystemParametersInfoW`.
+const TOUCHPAD_PARAMETERS_V1_SIZE: u32 = 44;

@@ -23,12 +23,15 @@ still toggles Caps Lock.
   past the configured delay opens the mouse layer. Keys pressed during the
   hold trigger the hold action immediately instead of typing.
 - **Mouse layer** — the three configured keys emit left, middle and right
-  clicks while the layer is held. Their auto-repeat is filtered so drags stay
-  smooth.
+  clicks while the layer is held. Each physical press emits one mouse-button
+  press through a virtual key, so Windows auto-repeat cannot turn a held
+  click key into repeated button-down events and drags stay smooth.
 - **Touchpad ownership** — the watchdog keeps the touchpad enabled while the
   layer is held and off otherwise. It reads the official Windows 11
   precision-touchpad state and only sends the documented Ctrl+Win+F24 toggle
-  when a correction is needed.
+  when a correction is needed. The engine supervisor also polls the current
+  layer and physical `CapsLock` state, turns the touchpad off immediately
+  when `CapsLock` is up, and forces a stuck mouse layer to release.
 - **Persistent tray master switch** — the tray menu has exactly three items:
   **Enable**, **Settings…**, and **Quit** (in the active UI language).
   Disabling persists across restarts; `CapsLock` returns to Windows behaviour
@@ -133,8 +136,7 @@ The repository is a Cargo workspace:
 - `enable-touchpad-backend` at the root — platform-neutral backend library,
   configuration, kanata generator, watchdog and the runtime `Backend` API;
 - `etp-ffi` — the only unsafe boundary, Windows touchpad query/chord injection,
-  the keyboard hook (repeat filtering, exit-chord guard and release relay) and
-  display-language lookup;
+  the keyboard exit-chord guard, and the hidden-console guard;
 - `app/` — the product package `enable-touchpad`: Tauri tray/settings shell and
   the Svelte UI under `app/ui`.
 

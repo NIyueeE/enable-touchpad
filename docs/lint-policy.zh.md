@@ -17,8 +17,9 @@
 
 pre-commit hook 还会传入 `-D warnings`,因此上面每一条警告,包括
 `missing_docs` 和 `todo`,在提交时都会变成硬错误。仅 Windows 的 FFI crate
-保留自己有限的例外表:`unsafe_code` 在那里是 `deny`,这样每个必需的 FFI 块
-都能带自己的安全说明。
+保留自己有限的例外表:`unsafe_code` 在那里是 `deny`,这样每个必需的 FFI
+函数都带一个函数局部的 `#[expect(unsafe_code)]` 与安全原因;当对应调用被移除、
+放行过期时,这条 expect 会产生警告。
 
 ## 前端
 

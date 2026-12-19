@@ -36,7 +36,10 @@ const _: () = assert!(
 );
 
 /// Inject one key event for `vk` (scancode-based, kanata-mirrored).
-#[allow(unsafe_code)]
+#[expect(
+    unsafe_code,
+    reason = "MapVirtualKeyW and SendInput are the Win32 keyboard injection path"
+)]
 fn send_one(vk: VIRTUAL_KEY, key_up: bool) -> Result<(), String> {
     // SAFETY: MapVirtualKeyW is a pure translation call.
     let scancode = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) };
@@ -64,7 +67,7 @@ fn send_one(vk: VIRTUAL_KEY, key_up: bool) -> Result<(), String> {
             },
         },
     };
-    let size = i32::try_from(size_of::<INPUT>()).unwrap_or_default();
+    let size = INPUT_SIZE;
     // SAFETY: `input` is a fully initialised INPUT value and one event is
     // requested; SendInput copies the array synchronously.
     let sent = unsafe { SendInput(1, &input, size) };
@@ -73,6 +76,9 @@ fn send_one(vk: VIRTUAL_KEY, key_up: bool) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Size of `INPUT` passed to `SendInput`.
+const INPUT_SIZE: i32 = 40;
 
 /// Tap the full Ctrl+Win+F24 chord: keys down in order, released in reverse,
 /// with a small gap between events. This is the same output the proven

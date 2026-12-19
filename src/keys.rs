@@ -5,7 +5,7 @@ pub const HOLD_KEY: &str = "CapsLock";
 
 /// Canonical W3C `KeyboardEvent.code` names accepted by kanata.
 ///
-/// Every entry was cross-checked against kanata v1.11.0's `str_to_oscode`
+/// Every entry was cross-checked against kanata v1.13.0's `str_to_oscode`
 /// name table and its Windows scancode conversion. `CapsLock` (the fixed
 /// hold key) and `Escape` are deliberately absent, as are media/browser keys
 /// whose web code names differ from kanata's.
@@ -218,8 +218,8 @@ pub fn is_bindable(value: &str) -> bool {
 
 /// Map a bindable key name to its Windows virtual-key code.
 ///
-/// The auto-repeat filter needs the same code the low-level keyboard hook
-/// reports. Unknown or reserved names return `None`.
+/// Validation maps every bindable key to the Windows virtual-key code the
+/// generated configuration will use. Unknown or reserved names return `None`.
 #[must_use]
 pub fn code_to_vk(value: &str) -> Option<u16> {
     let code = canonical_code(value)?;

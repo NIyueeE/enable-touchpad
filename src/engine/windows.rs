@@ -1,12 +1,16 @@
 //! Windows input engine: embedded kanata plus layer-change monitoring.
 //!
 //! The engine writes the generated kanata config to the data directory,
-//! starts the kanata stack on a dedicated thread and relays layer changes
-//! from the loopback control channel. The Windows auto-repeat filter is
-//! installed lazily on the first layer event, which guarantees it is a
-//! junior hook to kanata's hook and therefore sees repeats first. That hook
-//! also blocks kanata's hard-coded emergency-exit chord and relays physical
-//! releases for `CapsLock` and the configured layer keys.
+//! starts the kanata stack on a dedicated thread and supervises the layer
+//! through the loopback control channel. The supervisor polls the current
+//! layer in addition to consuming change notifications, so a lost notification
+//! cannot leave the touchpad on. It also checks the physical `CapsLock` state:
+//! a mouse layer that outlives the key is reported off immediately and a
+//! virtual-key repair releases the stuck layer.
+//!
+//! A secondary low-level hook blocks kanata's hard-coded emergency-exit chord.
+//! It is installed after kanata's hook; the startup ordering delay is the only
+//! ordering guarantee, because kanata does not expose hook-readiness feedback.
 //!
 //! A fresh loopback port is reserved for each engine instance, so the app
 //! can never talk to a separately running kanata process. Configuration
@@ -16,20 +20,44 @@
 use crate::config::AppConfig;
 use crate::engine::LayerEvent;
 use crate::error::BackendError;
-use crate::{generator, keys, paths};
-use kanata_state_machine::kanata::{OsCode, str_to_oscode};
+use crate::{generator, paths};
+use kanata_state_machine::kanata::OsCode;
 use kanata_state_machine::oskbd::{KeyEvent, KeyValue};
 use kanata_state_machine::{Kanata, SocketAddrWrapper, TcpServer, ValidatedArgs};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::mpsc::{SyncSender, sync_channel};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Sender, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
-/// Delay before the layer monitor retries a failed connection.
-const LAYER_MONITOR_RETRY: Duration = Duration::from_secs(2);
+/// Delay before the layer supervisor retries a failed connection.
+const LAYER_MONITOR_RETRY: Duration = Duration::from_millis(200);
+/// How often the supervisor asks kanata for the current layer.
+const LAYER_QUERY_INTERVAL: Duration = Duration::from_millis(50);
+/// Bound on one read from the layer connection, so the supervisor keeps
+/// checking physical state even while no notifications arrive.
+const LAYER_READ_TIMEOUT: Duration = Duration::from_millis(20);
+/// Bound on one write to the layer connection.
+const LAYER_WRITE_TIMEOUT: Duration = Duration::from_millis(500);
+/// Bound on one reconnect attempt.
+const LAYER_CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
+/// The longer a mouse layer can survive a physical `CapsLock` release before
+/// the supervisor treats it as stuck.
+const STUCK_REPAIR_GRACE_MS: u64 = 150;
+/// Minimum delay between forced-release attempts.
+const STUCK_REPAIR_RETRY_MS: u64 = 500;
+/// Retry interval for the exit-guard hook if the first install failed.
+const EXIT_GUARD_RETRY: Duration = Duration::from_secs(2);
+/// Upper bound for one unterminated line from the local control channel.
+const MAX_LAYER_LINE_BYTES: usize = 64 * 1024;
+/// Request the current layer from kanata.
+const REQUEST_CURRENT_LAYER: &[u8] = b"{\"RequestCurrentLayerName\":{}}\n";
+/// Ask the generated virtual key to release the mouse layer and mouse buttons.
+const REPAIR_MOUSE_LAYER: &[u8] =
+    b"{\"ActOnFakeKey\":{\"name\":\"etp-release-layer\",\"action\":\"Tap\"}}\n";
 /// How long the engine may take to initialise before startup fails.
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long to keep retrying the control connection after startup.
@@ -40,36 +68,90 @@ const CONTROL_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 const CONTROL_IO_TIMEOUT: Duration = Duration::from_secs(5);
 /// Bound on the reload work inside kanata.
 const RELOAD_WAIT_MS: u64 = 3_000;
-/// Let kanata install its low-level hook before our hook is installed, so our
-/// hook is called first and can block its emergency-exit chord.
-const HOOK_ORDER_DELAY: Duration = Duration::from_millis(50);
+/// Let kanata install its low-level hook before the exit guard is installed,
+/// so the guard is called first and can block the emergency-exit chord.
+/// kanata does not expose hook readiness, so this is a startup ordering
+/// window rather than a synchronization primitive.
+const HOOK_ORDER_DELAY: Duration = Duration::from_millis(200);
 
-/// One configured layer key in both Windows VK and kanata input form.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct GuardKey {
-    vk: u16,
-    os_code: OsCode,
+/// State needed to turn a reported mouse layer into an effective touchpad
+/// state and to repair a layer that outlived `CapsLock`.
+#[derive(Debug, Default)]
+struct LayerSupervisor {
+    /// The last layer name reported by kanata.
+    layer_mouse: bool,
+    /// The last effective state sent to the watchdog.
+    published: bool,
+    /// Start of the current "mouse layer active while `CapsLock` is up" episode.
+    stuck_since_ms: Option<u64>,
+    /// Time of the most recent forced-release request.
+    last_repair_ms: Option<u64>,
 }
 
-/// Shared state for relaying key releases back to kanata.
-#[derive(Debug)]
-struct LayerGuardState {
-    enabled: bool,
-    keys: Vec<GuardKey>,
-}
-
-impl LayerGuardState {
-    fn from_config(config: &AppConfig) -> Self {
-        Self {
-            enabled: config.feature_enabled,
-            keys: guard_keys(config),
+impl LayerSupervisor {
+    /// Record the layer name reported by kanata.
+    fn set_layer_mouse(&mut self, active: bool) {
+        self.layer_mouse = active;
+        if !active {
+            self.stuck_since_ms = None;
         }
     }
 
-    fn update(&mut self, config: &AppConfig) {
-        self.enabled = config.feature_enabled;
-        self.keys = guard_keys(config);
+    /// Return the new effective state when it changed.
+    ///
+    /// A mouse layer is only effective while the feature is enabled and the
+    /// physical `CapsLock` key is still down. This is the invariant the product
+    /// promises: a release must always turn the touchpad off, even if kanata
+    /// missed the release or its notification.
+    fn update_published(&mut self, enabled: bool, capslock_down: bool) -> Option<bool> {
+        let next = enabled && self.layer_mouse && capslock_down;
+        if next == self.published {
+            return None;
+        }
+        self.published = next;
+        Some(next)
     }
+
+    /// Whether to send the virtual release-layer action now.
+    fn should_repair(&mut self, enabled: bool, capslock_down: bool, elapsed_ms: u64) -> bool {
+        if !enabled || !self.layer_mouse || capslock_down {
+            self.stuck_since_ms = None;
+            return false;
+        }
+        let since = *self.stuck_since_ms.get_or_insert(elapsed_ms);
+        if elapsed_ms.saturating_sub(since) < STUCK_REPAIR_GRACE_MS {
+            return false;
+        }
+        if self
+            .last_repair_ms
+            .is_some_and(|last| elapsed_ms.saturating_sub(last) < STUCK_REPAIR_RETRY_MS)
+        {
+            return false;
+        }
+        self.last_repair_ms = Some(elapsed_ms);
+        true
+    }
+
+    /// Report off when the control connection dies; the layer is unknown.
+    fn disconnected(&mut self) -> Option<bool> {
+        self.layer_mouse = false;
+        self.stuck_since_ms = None;
+        if self.published {
+            self.published = false;
+            Some(false)
+        } else {
+            None
+        }
+    }
+}
+
+/// Why one control connection ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConnectionEnd {
+    /// Try to reconnect.
+    Reconnect,
+    /// The watchdog receiver is gone; the supervisor should stop.
+    SinkClosed,
 }
 
 /// A running embedded kanata engine.
@@ -79,8 +161,8 @@ pub struct Engine {
     port: u16,
     /// Wakes kanata's processing loop when a control command needs it.
     wakeup: SyncSender<KeyEvent>,
-    /// Current layer keys for the release relay.
-    layer_guard: Arc<Mutex<LayerGuardState>>,
+    /// Whether the feature is currently enabled in the generated config.
+    enabled: Arc<AtomicBool>,
 }
 
 impl Engine {
@@ -94,16 +176,8 @@ impl Engine {
         config.validate()?;
         write_config_file(config)?;
         send_reload(self.port, &self.wakeup)?;
-        // Update the filter only after kanata confirms the reload, so a failed
-        // reload leaves it matching the engine's previous configuration.
-        set_repeat_filter_keys(config);
-        if !config.feature_enabled {
-            etp_ffi::repeat_filter::set_active(false);
-        }
-        self.layer_guard
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .update(config);
+        self.enabled
+            .store(config.feature_enabled, Ordering::Release);
         log::info!(
             "embedded kanata reloaded (feature_enabled={})",
             config.feature_enabled
@@ -120,16 +194,20 @@ impl Engine {
 /// kanata stack cannot be initialised, or the control channel does not come up.
 pub fn start_engine(
     config: &AppConfig,
-    layer_events: SyncSender<LayerEvent>,
+    layer_events: Sender<LayerEvent>,
 ) -> Result<Engine, BackendError> {
     config.validate()?;
     // kanata's non-GUI llhook startup attaches to the parent console and
     // panics when that succeeds; give a GUI process its own hidden console so
     // launching from PowerShell/cmd does not kill the engine thread.
-    etp_ffi::console::claim_hidden_console();
+    if !etp_ffi::console::claim_hidden_console() {
+        return Err(BackendError::new(
+            "could not create the hidden console kanata requires",
+        ));
+    }
     let port = reserve_port()?;
     let config_path = write_config_file(config)?;
-    set_repeat_filter_keys(config);
+    let enabled = Arc::new(AtomicBool::new(config.feature_enabled));
 
     let (ready_tx, ready_rx) = sync_channel::<Result<SyncSender<KeyEvent>, String>>(1);
     std::thread::spawn(move || {
@@ -153,18 +231,25 @@ pub fn start_engine(
         }
     };
 
-    let layer_guard = Arc::new(Mutex::new(LayerGuardState::from_config(config)));
-    install_release_handler(Arc::clone(&layer_guard), wakeup.clone());
-
     // Kanata's event loop installs its keyboard hook just after reporting
     // readiness. Give it a moment so our later hook is installed after
-    // kanata's (LL hooks run newest-first) and sees releases/chords first.
+    // kanata's (LL hooks run newest-first) and sees the exit chord first.
     std::thread::sleep(HOOK_ORDER_DELAY);
-    std::thread::spawn(move || layer_monitor_loop(port, &layer_events));
+    let exit_guard_ready = match etp_ffi::exit_guard::install() {
+        Ok(()) => true,
+        Err(error) => {
+            log::error!("keyboard exit guard unavailable: {error}");
+            false
+        }
+    };
+    let supervisor_enabled = Arc::clone(&enabled);
+    std::thread::spawn(move || {
+        layer_supervisor_loop(port, &layer_events, &supervisor_enabled, exit_guard_ready);
+    });
     Ok(Engine {
         port,
         wakeup,
-        layer_guard,
+        enabled,
     })
 }
 
@@ -225,67 +310,147 @@ fn run(
     Kanata::event_loop(kanata, tx).map_err(|error| BackendError::new(format!("{error:?}")))
 }
 
-/// Connect to the engine and relay layer-change notifications.
+/// Keep the layer state current and repair a layer that outlives `CapsLock`.
 ///
-/// Kanata broadcasts `LayerChange` to every connected client, so a plain
-/// persistent connection is all it takes; reconnect until the process exits.
-fn layer_monitor_loop(port: u16, layer_events: &SyncSender<LayerEvent>) {
-    let mut filter_ready = false;
+/// The same persistent loopback connection receives layer-change
+/// notifications, answers periodic current-layer queries and carries the
+/// forced-release command. The query is the authoritative fallback when a
+/// notification is lost; physical `CapsLock` state gates what the watchdog sees.
+fn layer_supervisor_loop(
+    port: u16,
+    layer_events: &Sender<LayerEvent>,
+    enabled: &AtomicBool,
+    mut exit_guard_ready: bool,
+) {
+    let mut supervisor = LayerSupervisor::default();
+    let mut next_guard_attempt = Instant::now() + EXIT_GUARD_RETRY;
     loop {
-        let Ok(stream) = TcpStream::connect(("127.0.0.1", port)) else {
-            // Kanata is not up (yet); quiet retry.
+        if !exit_guard_ready && Instant::now() >= next_guard_attempt {
+            if etp_ffi::exit_guard::install().is_ok() {
+                exit_guard_ready = true;
+                log::info!("keyboard exit guard installed after retry");
+            }
+            next_guard_attempt = Instant::now() + EXIT_GUARD_RETRY;
+        }
+        let address = SocketAddr::from(([127, 0, 0, 1], port));
+        let Ok(stream) = TcpStream::connect_timeout(&address, LAYER_CONNECT_TIMEOUT) else {
+            // Kanata is not up (yet); quiet retry while keeping the last
+            // published state unchanged.
             std::thread::sleep(LAYER_MONITOR_RETRY);
             continue;
         };
-        log::info!("layer monitor connected");
-        let mut reader = BufReader::new(stream);
-        let mut line = String::new();
-        loop {
-            line.clear();
-            let Ok(count) = reader.read_line(&mut line) else {
-                log::warn!("layer monitor disconnected; retrying");
-                break;
-            };
-            if count == 0 {
-                log::warn!("layer monitor disconnected; retrying");
-                break;
-            }
-            let Some(active) = parse_layer_change(&line) else {
-                continue;
-            };
-            if !filter_ready {
-                match etp_ffi::repeat_filter::install() {
-                    Ok(()) => filter_ready = true,
-                    Err(error) => {
-                        log::warn!(
-                            "keyboard hook unavailable: {error}; held-key drags may stutter"
-                        );
-                    }
-                }
-            }
-            log::info!("mouse layer active={active}");
-            etp_ffi::repeat_filter::set_active(active);
-            if layer_events.send(active).is_err() {
-                log::warn!("layer monitor sink closed; exiting");
+        if let Err(error) = stream.set_nodelay(true) {
+            log::debug!("could not disable Nagle on the layer control socket: {error}");
+        }
+        log::info!("layer supervisor connected");
+        match supervise_layer_connection(stream, layer_events, enabled, &mut supervisor) {
+            Ok(ConnectionEnd::SinkClosed) => {
+                log::warn!("layer supervisor sink closed; exiting");
                 return;
             }
+            Ok(ConnectionEnd::Reconnect) => {}
+            Err(error) => log::warn!("layer supervisor connection failed: {error}"),
         }
         // The layer state is unknown while the loopback connection is down;
-        // fail safe by reporting the layer inactive and dropping the filter.
-        etp_ffi::repeat_filter::set_active(false);
-        if layer_events.send(false).is_err() {
-            log::warn!("layer monitor sink closed; exiting");
-            return;
+        // fail safe by reporting inactive until a fresh query answers.
+        if let Some(active) = supervisor.disconnected() {
+            if layer_events.send(active).is_err() {
+                log::warn!("layer supervisor sink closed; exiting");
+                return;
+            }
+            log::info!("mouse layer active={active}");
         }
         std::thread::sleep(LAYER_MONITOR_RETRY);
     }
 }
 
-/// Extract `{"LayerChange":{"new":"<layer>"}}` — `Some(true)` when the mouse
-/// layer became active, `Some(false)` when it left, `None` otherwise.
-fn parse_layer_change(line: &str) -> Option<bool> {
+/// Drive one control connection until it disconnects.
+fn supervise_layer_connection(
+    stream: TcpStream,
+    layer_events: &Sender<LayerEvent>,
+    enabled: &AtomicBool,
+    supervisor: &mut LayerSupervisor,
+) -> std::io::Result<ConnectionEnd> {
+    let started = Instant::now();
+    let mut writer = stream.try_clone()?;
+    writer.set_write_timeout(Some(LAYER_WRITE_TIMEOUT))?;
+    let mut reader = stream;
+    reader.set_read_timeout(Some(LAYER_READ_TIMEOUT))?;
+    let mut buffer = Vec::with_capacity(4096);
+    let mut chunk = [0_u8; 4096];
+    let mut last_query: Option<Instant> = None;
+
+    loop {
+        let now = Instant::now();
+        let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let enabled_now = enabled.load(Ordering::Acquire);
+        let capslock_down = etp_ffi::exit_guard::capslock_is_down();
+        if let Some(active) = supervisor.update_published(enabled_now, capslock_down) {
+            if layer_events.send(active).is_err() {
+                return Ok(ConnectionEnd::SinkClosed);
+            }
+            log::info!("mouse layer active={active}");
+        }
+        if supervisor.should_repair(enabled_now, capslock_down, elapsed_ms) {
+            log::warn!("mouse layer is still active after CapsLock release; forcing layer release");
+            writer.write_all(REPAIR_MOUSE_LAYER)?;
+        }
+        if last_query.is_none_or(|at| now.duration_since(at) >= LAYER_QUERY_INTERVAL) {
+            writer.write_all(REQUEST_CURRENT_LAYER)?;
+            last_query = Some(now);
+        }
+
+        match reader.read(&mut chunk) {
+            Ok(0) => return Ok(ConnectionEnd::Reconnect),
+            Ok(read) => {
+                buffer.extend_from_slice(&chunk[..read]);
+                if !drain_layer_lines(&mut buffer, supervisor) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "kanata layer message exceeded the line limit",
+                    ));
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Apply every complete line currently buffered. Returns false if an
+/// unterminated line grew past the accepted bound.
+fn drain_layer_lines(buffer: &mut Vec<u8>, supervisor: &mut LayerSupervisor) -> bool {
+    while let Some(position) = buffer.iter().position(|byte| *byte == b'\n') {
+        let line: Vec<u8> = buffer.drain(..=position).collect();
+        let line = &line[..line.len().saturating_sub(1)];
+        if let Ok(line) = std::str::from_utf8(line)
+            && let Some(active) = parse_layer_reply(line)
+        {
+            supervisor.set_layer_mouse(active);
+        }
+    }
+    buffer.len() <= MAX_LAYER_LINE_BYTES
+}
+
+/// Extract the layer name from a `LayerChange` notification or a
+/// `CurrentLayerName` response. `Some(true)` means the mouse layer.
+fn parse_layer_reply(line: &str) -> Option<bool> {
     let value: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
-    let layer = value.get("LayerChange")?.get("new")?.as_str()?;
+    let layer = value
+        .get("LayerChange")
+        .and_then(|event| event.get("new"))
+        .or_else(|| {
+            value
+                .get("CurrentLayerName")
+                .and_then(|reply| reply.get("name"))
+        })?
+        .as_str()?;
     Some(layer == "mouse")
 }
 
@@ -296,65 +461,6 @@ fn write_config_file(config: &AppConfig) -> Result<PathBuf, BackendError> {
     std::fs::write(&temp, generator::generate_config_text(config))?;
     std::fs::rename(&temp, &path)?;
     Ok(path)
-}
-
-/// Configure the auto-repeat filter with the current layer keys.
-fn set_repeat_filter_keys(config: &AppConfig) {
-    let virtual_keys: Vec<u16> = [
-        config.left_click_key.as_str(),
-        config.middle_click_key.as_str(),
-        config.right_click_key.as_str(),
-    ]
-    .into_iter()
-    .filter_map(keys::code_to_vk)
-    .collect();
-    etp_ffi::repeat_filter::set_keys(&virtual_keys);
-}
-
-/// Build the release-relay map for the current layer keys.
-fn guard_keys(config: &AppConfig) -> Vec<GuardKey> {
-    [
-        config.left_click_key.as_str(),
-        config.middle_click_key.as_str(),
-        config.right_click_key.as_str(),
-    ]
-    .into_iter()
-    .filter_map(|code| {
-        Some(GuardKey {
-            vk: keys::code_to_vk(code)?,
-            os_code: str_to_oscode(code)?,
-        })
-    })
-    .collect()
-}
-
-/// Relay physical releases of CapsLock/layer keys to kanata.
-///
-/// The keyboard hook calls this in input-event order, before kanata's own hook
-/// sees the same release. Injecting a duplicate key-up into kanata's input
-/// channel is a no-op when kanata already processed the real release, and
-/// recovers when it missed one.
-fn install_release_handler(guard: Arc<Mutex<LayerGuardState>>, wakeup: SyncSender<KeyEvent>) {
-    etp_ffi::repeat_filter::set_release_handler(Arc::new(move |vk| {
-        let os_code = {
-            let state = guard
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !state.enabled {
-                return;
-            }
-            if vk == etp_ffi::repeat_filter::CAPSLOCK_VK {
-                OsCode::KEY_CAPSLOCK
-            } else if let Some(key) = state.keys.iter().find(|key| key.vk == vk) {
-                key.os_code
-            } else {
-                return;
-            }
-        };
-        if let Err(error) = wakeup.try_send(KeyEvent::new(os_code, KeyValue::Release)) {
-            log::warn!("could not relay key release {vk:#04x} to kanata: {error}");
-        }
-    }));
 }
 
 /// Connect to the control channel, retrying while the engine finishes
@@ -479,22 +585,28 @@ fn parse_reload_reply(line: &str) -> Result<ReloadReply, BackendError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ReloadReply, guard_keys, parse_layer_change, parse_reload_reply};
-    use crate::config::AppConfig;
-    use kanata_state_machine::kanata::OsCode;
+    use super::{LayerSupervisor, ReloadReply, parse_layer_reply, parse_reload_reply};
 
     #[test]
-    fn layer_change_is_parsed() {
+    fn layer_notifications_and_queries_are_parsed() {
         assert_eq!(
-            parse_layer_change(r#"{"LayerChange":{"new":"mouse"}}"#),
+            parse_layer_reply(r#"{"LayerChange":{"new":"mouse"}}"#),
             Some(true)
         );
         assert_eq!(
-            parse_layer_change(r#"{"LayerChange":{"new":"base"}}"#),
+            parse_layer_reply(r#"{"LayerChange":{"new":"base"}}"#),
             Some(false)
         );
-        assert_eq!(parse_layer_change("not json"), None);
-        assert_eq!(parse_layer_change(r#"{"Other":{}}"#), None);
+        assert_eq!(
+            parse_layer_reply(r#"{"CurrentLayerName":{"name":"mouse"}}"#),
+            Some(true)
+        );
+        assert_eq!(
+            parse_layer_reply(r#"{"CurrentLayerName":{"name":"base"}}"#),
+            Some(false)
+        );
+        assert_eq!(parse_layer_reply("not json"), None);
+        assert_eq!(parse_layer_reply(r#"{"Other":{}}"#), None);
     }
 
     #[test]
@@ -521,22 +633,47 @@ mod tests {
     }
 
     #[test]
-    fn guard_keys_follow_the_configured_layer_keys() {
-        let config = AppConfig {
-            left_click_key: "KeyA".to_string(),
-            middle_click_key: "KeyS".to_string(),
-            right_click_key: "KeyD".to_string(),
-            ..AppConfig::default()
-        };
-        let keys = guard_keys(&config);
-        assert_eq!(keys.len(), 3);
-        assert_eq!(
-            keys.iter().map(|key| key.vk).collect::<Vec<_>>(),
-            vec![0x41, 0x53, 0x44]
-        );
-        assert_eq!(
-            keys.iter().map(|key| key.os_code).collect::<Vec<_>>(),
-            vec![OsCode::KEY_A, OsCode::KEY_S, OsCode::KEY_D]
-        );
+    fn supervisor_turns_touchpad_off_as_soon_as_capslock_is_up() {
+        let mut supervisor = LayerSupervisor::default();
+        supervisor.set_layer_mouse(true);
+        assert_eq!(supervisor.update_published(true, true), Some(true));
+        assert_eq!(supervisor.update_published(true, false), Some(false));
+        assert_eq!(supervisor.update_published(true, false), None);
+        assert_eq!(supervisor.update_published(false, true), None);
+        supervisor.set_layer_mouse(true);
+        assert_eq!(supervisor.update_published(false, true), None);
+    }
+
+    #[test]
+    fn supervisor_repairs_a_stuck_mouse_layer_with_a_rate_limit() {
+        let mut supervisor = LayerSupervisor::default();
+        supervisor.set_layer_mouse(true);
+        assert_eq!(supervisor.update_published(true, false), None);
+        assert!(!supervisor.should_repair(true, false, 100));
+        assert!(!supervisor.should_repair(true, false, 249));
+        assert!(supervisor.should_repair(true, false, 250));
+        assert!(!supervisor.should_repair(true, false, 500));
+        assert!(supervisor.should_repair(true, false, 750));
+    }
+
+    #[test]
+    fn supervisor_rearms_repair_after_capslock_is_used_again() {
+        let mut supervisor = LayerSupervisor::default();
+        supervisor.set_layer_mouse(true);
+        assert!(!supervisor.should_repair(true, false, 100));
+        assert!(!supervisor.should_repair(true, true, 200));
+        assert!(!supervisor.should_repair(true, false, 300));
+        assert!(!supervisor.should_repair(true, false, 449));
+        assert!(supervisor.should_repair(true, false, 450));
+        assert!(!supervisor.should_repair(false, false, 1_000));
+    }
+
+    #[test]
+    fn supervisor_disconnect_fails_safe() {
+        let mut supervisor = LayerSupervisor::default();
+        supervisor.set_layer_mouse(true);
+        assert_eq!(supervisor.update_published(true, true), Some(true));
+        assert_eq!(supervisor.disconnected(), Some(false));
+        assert_eq!(supervisor.disconnected(), None);
     }
 }

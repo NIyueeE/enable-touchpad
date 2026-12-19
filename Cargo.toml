@@ -42,7 +42,7 @@ strip = "symbols"
 
 [target."cfg(windows)".dependencies]
 etp-ffi = { version = "0.1.0", path = "etp-ffi" }
-kanata = { version = "1.11.0", default-features = false, features = ["tcp_server", "win_sendinput_send_scancodes"] }
+kanata = { version = "1.13.0", default-features = false, features = ["tcp_server", "win_sendinput_send_scancodes"] }
 
 [dependencies]
 dirs = "5.0.1"

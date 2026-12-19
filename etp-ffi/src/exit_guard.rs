@@ -1,0 +1,183 @@
+//! Keyboard hook that blocks kanata's hard-coded emergency-exit chord.
+//!
+//! kanata's non-GUI Windows build exits the whole process when it sees the
+//! physical `LControl+Space+Escape` chord (`check_for_exit`). Since the engine
+//! is embedded in the tray app, that would also terminate settings, the
+//! watchdog and the tray. This module installs a low-level keyboard hook
+//! *after* kanata's, so it sees keyboard input first and swallows the key-down
+//! that would complete the chord.
+//!
+//! The hook does no allocations, locking, logging or input injection. It only
+//! asks Windows for the physical state of the other two chord keys and calls
+//! `CallNextHookEx` for every event it does not block. That keeps the callback
+//! far inside Windows' low-level-hook timeout and makes the physical key state
+//! authoritative, so a missed key-up cannot leave Escape permanently blocked.
+//!
+//! The same crate exposes [`capslock_is_down`] for the engine supervisor. The
+//! supervisor uses it to turn the touchpad off and repair a layer that outlived
+//! the physical CapsLock release.
+
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_CAPITAL, VK_ESCAPE, VK_LCONTROL, VK_SPACE,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, DispatchMessageW, GetMessageW, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG,
+    SetWindowsHookExW, TranslateMessage, WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
+};
+
+/// The installed hook handle, for `CallNextHookEx`.
+static HHOOK: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+/// Set once the hook thread has installed the hook successfully.
+static INSTALLED: OnceLock<()> = OnceLock::new();
+/// Serializes concurrent installation attempts.
+static INSTALL_LOCK: Mutex<()> = Mutex::new(());
+
+/// Install the exit-guard hook. Call **after** kanata installed its hook.
+///
+/// The hook runs on its own message-pumping thread, so callers do not need a
+/// message loop. Later calls return the cached result.
+///
+/// # Errors
+///
+/// Returns a message when the hook could not be installed, its thread could
+/// not be started, or the install did not complete in time.
+pub fn install() -> Result<(), String> {
+    if INSTALLED.get().is_some() {
+        return Ok(());
+    }
+    let _guard = INSTALL_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if INSTALLED.get().is_some() {
+        return Ok(());
+    }
+    let (result_tx, result_rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("exit-guard".to_string())
+        .spawn(move || run_hook_thread(result_tx))
+        .map_err(|error| format!("exit guard thread failed to start: {error}"))?;
+    result_rx
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(|error| format!("exit guard installation did not complete: {error}"))??;
+    let _ = INSTALLED.set(());
+    Ok(())
+}
+
+/// Whether physical CapsLock is currently held down.
+///
+/// This reads the high bit of Windows' asynchronous key state. It is used by
+/// the engine supervisor to decide whether a reported mouse layer is real or
+/// outlived the key.
+#[must_use]
+pub fn capslock_is_down() -> bool {
+    key_is_down(VK_CAPITAL)
+}
+
+/// Whether the key-down for `vk` would complete kanata's exit chord.
+fn completes_exit_chord(vk: u32) -> bool {
+    match vk {
+        vk if vk == u32::from(VK_LCONTROL) => key_is_down(VK_SPACE) && key_is_down(VK_ESCAPE),
+        vk if vk == u32::from(VK_SPACE) => key_is_down(VK_LCONTROL) && key_is_down(VK_ESCAPE),
+        vk if vk == u32::from(VK_ESCAPE) => key_is_down(VK_LCONTROL) && key_is_down(VK_SPACE),
+        _ => false,
+    }
+}
+
+/// Read the high (currently pressed) bit of a virtual key.
+#[expect(
+    unsafe_code,
+    reason = "GetAsyncKeyState is the only authoritative physical key-state query"
+)]
+fn key_is_down(vk: u16) -> bool {
+    // SAFETY: GetAsyncKeyState takes a virtual-key code and has no pointer or
+    // ownership contract. The high bit is documented as the current pressed
+    // state; the low bit (pressed since the last call) is intentionally ignored.
+    let state = unsafe { GetAsyncKeyState(i32::from(vk)) };
+    state < 0
+}
+
+/// Install the hook and pump this thread's messages.
+#[expect(
+    unsafe_code,
+    reason = "Win32 low-level hook installation and message pump require unsafe calls"
+)]
+fn run_hook_thread(result_tx: std::sync::mpsc::SyncSender<Result<(), String>>) {
+    // SAFETY: WH_KEYBOARD_LL with the static hook procedure below; the module
+    // handle is null for a global low-level hook, and thread id 0 installs it
+    // on this thread, which then pumps messages.
+    let handle =
+        unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), std::ptr::null_mut(), 0) };
+    if handle.is_null() {
+        let error = std::io::Error::last_os_error();
+        let _ = result_tx.send(Err(format!(
+            "keyboard exit guard hook failed to install: {error}"
+        )));
+        return;
+    }
+    HHOOK.store(handle, Ordering::Relaxed);
+    log::info!("keyboard exit guard installed");
+    let _ = result_tx.send(Ok(()));
+
+    // SAFETY: MSG is a plain Win32 message structure. MaybeUninit is zeroed and
+    // only read after GetMessageW reports that it wrote a message.
+    let mut message = std::mem::MaybeUninit::<MSG>::zeroed();
+    loop {
+        // SAFETY: The pointer refers to a valid, owned MSG variable.
+        let result = unsafe { GetMessageW(message.as_mut_ptr(), std::ptr::null_mut(), 0, 0) };
+        if result <= 0 {
+            return;
+        }
+        // SAFETY: GetMessageW returned a positive value, so `message` is
+        // initialised and remains valid for the duration of this loop.
+        unsafe {
+            let message = message.assume_init_ref();
+            let _ = TranslateMessage(message);
+            let _ = DispatchMessageW(message);
+        }
+    }
+}
+
+/// Low-level keyboard hook procedure.
+///
+/// # Safety
+///
+/// Standard hook signature; `lparam` points to a `KBDLLHOOKSTRUCT` provided
+/// by Windows for the duration of the call when `code` is `HC_ACTION` (0).
+#[expect(
+    unsafe_code,
+    reason = "Win32 low-level hook callback requires its raw signature and pointer read"
+)]
+unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == 0 {
+        // SAFETY: Windows guarantees the struct is valid for an HC_ACTION
+        // callback for the duration of this call.
+        let info = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
+        let injected = info.flags & LLKHF_INJECTED != 0;
+        if !injected {
+            let message = u32::try_from(wparam).unwrap_or_default();
+            if matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN) && completes_exit_chord(info.vkCode) {
+                return 1;
+            }
+        }
+    }
+    // SAFETY: mandatory continuation for LL hooks that do not block.
+    unsafe { CallNextHookEx(HHOOK.load(Ordering::Relaxed), code, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{VK_ESCAPE, VK_LCONTROL, VK_SPACE, completes_exit_chord};
+
+    #[test]
+    fn unrelated_keys_do_not_complete_the_exit_chord() {
+        assert!(!completes_exit_chord(0x41));
+        assert!(!completes_exit_chord(u32::from(VK_LCONTROL)));
+        assert!(!completes_exit_chord(u32::from(VK_SPACE)));
+        assert!(!completes_exit_chord(u32::from(VK_ESCAPE)));
+    }
+}

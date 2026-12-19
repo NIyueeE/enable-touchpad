@@ -34,9 +34,9 @@ something the next session needs to know.
    normally and the touchpad is handed back to Windows.
 
 Everything else (tray mechanics, engine hosting, logging, single-instance
-guard, repeat filter, release pipeline) is supporting implementation.
+guard, stuck-layer recovery, release pipeline) is supporting implementation.
 
-## Current state (2026-12-18, `main`)
+## Current state (2026-12-19, `main`)
 
 - **Workspace shape**: root package `enable-touchpad-backend` (library),
   `etp-ffi` (Windows-only FFI), and product package `enable-touchpad` under
@@ -60,30 +60,53 @@ guard, repeat filter, release pipeline) is supporting implementation.
   first run and its path is logged when loaded; `load_or_init_at` has a test
   for that first-run write. `Settings` deliberately excludes
   `feature_enabled` so a settings save cannot overwrite the tray's switch.
-- **Engine**: Windows-only kanata embedding. It now chooses a fresh loopback
-  control port per instance and waits for readiness; it no longer uses fixed
-  port 5829. Reloads are sent as `{"Reload":{"wait":true,"timeout_ms":3000}}`
-  and confirmed by reading through `ReloadResult` (including status/error and
-  timeout handling). The reload client sends kanata's `WakeUp` event after the
-  control acknowledgement so the idle processing loop performs the reload
-  instead of sleeping on its input channel. Generated config writes are atomic.
-  The disabled config maps only `CapsLock` to itself. Repeat-filter keys/pause
-  state update only after a reload succeeds, so a failed reload leaves the
-  filter matching the previous config. The secondary keyboard hook installs
-  lazily after kanata's hook (with a 50 ms startup ordering delay); it blocks
-  kanata's hard-coded `LControl+Space+Escape` emergency-exit chord, forwards
-  physical CapsLock/layer-key releases to an engine callback, and the engine
-  injects a duplicate release into kanata. Layer events are logged
-  (`mouse layer active=…`).
-  `windows-sync-keystates` is deliberately not enabled; see Gotchas.
+- **Engine**: Windows-only embedded kanata **1.13.0**. It chooses a fresh
+  loopback control port per instance and waits for readiness; it no longer uses
+  fixed port 5829. Reloads are sent as
+  `{"Reload":{"wait":true,"timeout_ms":3000}}` and confirmed by reading through
+  `ReloadResult` (including status/error and timeout handling). The reload
+  client sends kanata's `WakeUp` event after the control acknowledgement so the
+  idle processing loop performs the reload instead of sleeping on its input
+  channel. Generated config writes are atomic. The disabled config maps only
+  `CapsLock` to itself.
+- **Mouse layer output and recovery**: the enabled config defines virtual keys
+  `etp-left`/`etp-middle`/`etp-right` for `mlft`/`mmid`/`mrgt` and maps each
+  mouse-layer key to `(multi (on-press press-vkey …) (on-release release-vkey
+  …))`. A physical hold therefore emits one mouse-button press and one release;
+  Windows auto-repeat produces no keycode outputs for that action and cannot
+  re-press the button. `etp-release-layer` is
+  `(multi (release-layer mouse) release-all-vkeys)`. `windows-sync-keystates`
+  is explicitly `none`; see Gotchas.
+- **Layer supervisor**: one persistent loopback connection per engine both
+  consumes kanata notifications and sends `RequestCurrentLayerName` every
+  50 ms, so a lost notification cannot leave the layer state stale. It reads
+  the physical CapsLock high bit through `GetAsyncKeyState`. The effective
+  touchpad layer state is `feature_enabled && current layer is mouse &&
+  physical CapsLock is down`; releasing CapsLock therefore reports off
+  immediately even if kanata missed the release. If kanata still reports the
+  mouse layer 150 ms after CapsLock is up, the supervisor sends
+  `ActOnFakeKey` for `etp-release-layer` (retried every 500 ms) and logs the
+  repair. A dropped connection also reports off until a fresh query answers.
+  The supervisor retries a failed exit-guard install every 2 s.
+- **Exit guard**: the only low-level keyboard hook is a lock-free, allocation-free
+  callback installed 200 ms after engine readiness (LL hooks run newest-first,
+  so it runs before kanata's hook). It blocks the key-down that completes
+  kanata's hard-coded `LControl+Space+Escape` chord, because the non-GUI build
+  calls `process::exit`. It queries physical state with `GetAsyncKeyState`, so
+  stale tracked bits cannot leave Escape blocked. It performs no logging,
+  locking or injection. The 200 ms ordering delay is best-effort because
+  kanata exposes no hook-readiness signal; installation is retried if it
+  fails. The tray Quit action remains the supported exit.
 - **Watchdog**: restored `managed` state. Enabling enforces off; disabling
   does a bounded, settle-aware final off check before unmanaging. The
   sync lock prevents a stale layer event from racing unmanage. The watchdog
   can be stopped and joined. Idle sampling is 250 ms. A layer change clears
   correction/backoff state, and `Corrected` only advances the 60 s failure
   backoff when the same desired state is corrected again without an `InSync`
-  reset; normal alternating hold/release corrections no longer trigger a
-  backoff that can leave the touchpad stuck on.
+  reset; normal alternating hold/release corrections do not trigger a backoff.
+  The on-direction failure backoff remains 60 s (safe: touchpad off), while
+  the off direction pauses for only 2 s, so an unreachable "off" cannot leave
+  the touchpad on for a minute.
 - **Tray/app**: three items only — Enable (checkable), Settings…, Quit — with
   a separator before Quit. Left-clicking the tray icon opens settings.
   Second launch uses the Tauri single-instance plugin and focuses the window.
@@ -145,7 +168,9 @@ guard, repeat filter, release pipeline) is supporting implementation.
   called before engine startup. A GUI-subsystem process with no console gets
   a hidden one, forcing kanata's `AttachConsole(ATTACH_PARENT_PROCESS)` call to
   fail (the branch kanata handles) instead of panicking when launched from a
-  terminal. Verify this remains after future kanata upgrades.
+  terminal. It returns `false` if it cannot establish a console; engine
+  startup then fails with a visible backend error instead of risking a panic on
+  the engine thread. Verify this remains after future kanata upgrades.
 - **Infrastructure**: shared composite actions (`rust-setup`, `frontend-setup`,
   `rust-gates`), five-target release matrix, draft-first release with SBOM and
   attestations, GHCR image, docs-only path, pre-tag review, weekly security
@@ -161,16 +186,16 @@ guard, repeat filter, release pipeline) is supporting implementation.
 - **Docs-only path**: only markdown and `docs/**` take the two-gate shortcut.
   `assets/**` is no longer docs-only because the app uses assets at build and
   runtime.
-- **Verification this session**: `just verify` passed (Linux, 2026-12-18;
-  16 frontend tests, 29 backend tests plus the CLI smoke test, strict clippy and
-  frontend check/build),
-  `just check` passed end to end (fast and heavy hooks),
-  `just deps` passed (cargo audit reports only allowed warnings; cargo deny
-  passes; pnpm audit clean), `just build-release` passed (Linux stub),
+- **Verification this session**: `just verify` passed (Linux, 2026-12-19;
+  16 frontend tests, 31 backend tests plus the CLI smoke test, strict clippy and
+  frontend check/build); `just check` passed end to end (fast and heavy hooks);
+  `just deps` passed (cargo audit/deny and pnpm audit clean; cargo deny reports
+  duplicate-version warnings); `just build-release` passed (Linux stub),
   `just image` built and smoke-tested, `actionlint`, shellcheck and the
-  docs-gate self-test passed. A Windows-target workspace clippy pass with
-  `RUSTUP_HOME=/opt/rust/rustup` passed after installing `llvm-19` and
-  symlinking `llvm-rc` (resource compiler is needed only for cross-check).
+  docs-gate self-test passed. A Windows-target
+  `cargo clippy --workspace --all-targets -- -D warnings` passed with
+  `RUSTUP_HOME=/opt/rust/rustup` and `llvm-rc` on PATH after installing
+  `llvm-19` (resource compiler is needed only for cross-check).
   The UI review pass was checked in the Vite preview for the active, paused,
   unavailable, backend-error, fatal, duplicate-key, boundary and invalid-delay
   states; the layer/status pass rechecked active, paused and layer-active at
@@ -188,8 +213,9 @@ guard, repeat filter, release pipeline) is supporting implementation.
   `prefers-color-scheme`. A Windows test build still needs the visual check,
   and real Windows runtime testing of the reload wakeup, tray Enable, config
   creation, tray icon states, system-language default, language override, theme
-  default and the watchdog/release-relay/exit-guard reliability fixes is still
-  pending.
+  default, virtual-key clicks, layer-supervisor repair, exit guard and
+  off-direction watchdog retry is still pending; the Windows test build and
+  platform test jobs run in CI after the commit is pushed.
 - **Release state**: `v0.1.0` is the released baseline. This work is under
   `## [Unreleased]`; no new tag was cut (agents never tag without an explicit
   human request).
@@ -219,9 +245,11 @@ guard, repeat filter, release pipeline) is supporting implementation.
   because typescript-eslint does not support TS 7.
 - **Rust lint strictness is shared** via `[workspace.lints]`: clippy
   all/pedantic deny, `unwrap_used`/`expect_used`/`dbg_macro` deny,
-  `unsafe_code` forbid. `etp-ffi` keeps the narrow unsafe exception with local
-  safety comments. The frontend mirrors this with strict TS and strict
-  type-aware ESLint.
+  `unsafe_code` forbid. `etp-ffi` keeps its own narrow `unsafe_code = "deny"`
+  override; each unavoidable Win32 function carries a function-local
+  `#[expect(unsafe_code, reason = "…")]` and a safety comment. The expectation
+  starts warning if the unsafe call is removed, so waivers cannot go stale.
+  The frontend mirrors this with strict TS and strict type-aware ESLint.
 - **Enable semantics**: persisted master switch, tray-only control, no switch
   in the settings window. Disabling removes the layer mapping and returns the
   touchpad to Windows; if the layer was held, the watchdog first confirms off.
@@ -237,6 +265,19 @@ guard, repeat filter, release pipeline) is supporting implementation.
   the first `Ok` as success. `Engine::start` waits for engine readiness. The
   client also sends a kanata `WakeUp` event after the acknowledgement because
   the TCP server records the request without waking the processing loop.
+- **Embedded kanata is 1.13.0** for the upstream fixes that matter to this
+  product: layer-change checks inside tick batches, tap-hold re-press queue
+  scanning, and virtual-key repeat semantics. The mouse layer uses virtual
+  keys instead of direct `mlft`/`mmid`/`mrgt` actions so held-key auto-repeat
+  cannot re-emit button downs; this removed the secondary repeat-filter hook
+  and its release relay. `windows-sync-keystates` stays explicitly `none`.
+  The dependency also brings kanata's gamepad support dependencies.
+- **The layer supervisor is authoritative, not just notification-driven**:
+  it polls `RequestCurrentLayerName` and gates the reported layer on the
+  physical `CapsLock` high bit. A layer that outlives CapsLock is reported off
+  at once and repaired with the generated `etp-release-layer` virtual key.
+  This covers missing notifications, missed releases, and rapid release/press
+  cycles without injecting duplicate key events into kanata.
 - **`feature_enabled` was re-added** after the user requested the tray switch;
   do not remove it again as an accident. `Settings` excludes it.
 - **Tray and layer feedback**: `BackendStatus` exposes `layer_active`; the app
@@ -250,9 +291,9 @@ guard, repeat filter, release pipeline) is supporting implementation.
   and the tray. Assets changes take the full chain.
 - **UI language**: Simplified Chinese and English, with `Settings.language`
   (`auto` default, `zh`, `en`) saved through the same settings transaction as
-  the delay and keys. `auto` resolves at startup through
-  `etp-ffi::locale::user_ui_language_id` (`GetUserDefaultUILanguage`; primary
-  LANGID `0x04` -> zh, everything else -> en). Language-only saves skip the
+  the delay and keys. `auto` resolves at startup through the safe
+  `sys-locale` crate (Windows preferred UI languages; a primary language of
+  `zh` -> Chinese, everything else -> English). Language-only saves skip the
   engine reload. The settings header previews the draft language, while native
   tray labels/tooltips use the persisted language and update on save. The
   light/dark theme follows Windows via CSS `prefers-color-scheme` with no
@@ -275,10 +316,11 @@ guard, repeat filter, release pipeline) is supporting implementation.
   English on first launch, the header override updates the UI and native tray
   after Save, a language-only save does not reload kanata, the system
   light/dark palette is followed, and Microsoft YaHei renders Chinese cleanly.
-  Retest rapid hold/release cycles over more than 60 s and confirm the touchpad
-  never stays on after release, the three mouse keys keep working, and
-  `LControl+Space+Escape` no longer terminates the app. If any intermittent
-  failure remains, capture
+  Retest rapid hold/release cycles over more than 60 s, rapid CapsLock
+  release/re-press after entering the layer, and quick hold/release of the
+  click keys. Confirm the layer and touchpad never stay active after CapsLock
+  is up, the three mouse keys keep working, and `LControl+Space+Escape` no
+  longer terminates the app. If any intermittent failure remains, capture
   `%APPDATA%\enable-touchpad\enable-touchpad.log` with approximate actions and
   times.
   The UI was checked via the Vite preview, not inside WebView2.
@@ -291,6 +333,12 @@ guard, repeat filter, release pipeline) is supporting implementation.
   kanata processing/notification thread still terminates the process under the
   release `panic = "abort"` profile. A restartable engine would need to
   uninstall hooks and rebuild the embedded stack; not implemented.
+- **Exit-guard ordering is best-effort**: kanata exposes no hook-readiness
+  signal, so the guard is installed after a 200 ms startup delay and relies on
+  the low-level hook chain running newest-first. A machine that takes longer
+  than that to enter kanata's hook could leave the emergency chord unblocked
+  for that startup window. A deterministic fix would need an upstream hook
+  readiness hook or a patched/vendored kanata.
 - **Kanata LGPL/kanata distribution**: release archives still do not include
   kanata source or relinkable objects. Decide compliance, stop distributing
   embedded binaries, or replace the engine later.
@@ -395,27 +443,37 @@ change.
   KeyValue::WakeUp }` through `TcpServer::wakeup_channel`, or waiting for
   `ReloadResult` times out. This was the cause of failed settings saves and
   tray Enable toggles.
-- Do not enable `windows-sync-keystates` in kanata 1.11. Its keycode-based
-  state check cannot clear a `layer-while-held` state and can release remapped
-  physical layer keys; upstream changed the option's default and semantics in
-  later releases for this reason. The app's own hook instead blocks kanata's
-  `LControl+Space+Escape` process-exit chord (the non-GUI build calls
-  `process::exit`) and relays physical releases for CapsLock and the configured
-  layer keys back into the processing loop. Keep the hook installed after
-  kanata's hook; the 50 ms ordering delay in `start_engine` is intentional.
-- The repeat-filter held-bit table is cleared on layer exit and on config key
-  changes. A held bit with no keydown for more than two seconds is treated as
-  a new press, recovering from a missed key-up instead of eating the next
-  click; Windows' longest normal repeat delay is about one second.
+- Keep `windows-sync-keystates none` in generated configs. Even in kanata
+  1.13, its keycode-based state check cannot clear a held `layer-while-held`
+  `LayerModifier` state, and `clear-kanata-and-os-states` can release
+  remapped physical layer keys. The layer supervisor repairs stuck layers
+  instead.
+- Do not map mouse-layer keys directly to `mlft`/`mmid`/`mrgt`, and do not
+  remove the `defvirtualkeys` indirection. The virtual-key press/release
+  actions are what stop Windows auto-repeat from turning a held key into
+  repeated mouse-button-down events without a second filtering hook.
+- The effective layer is gated on physical `CapsLock` down in
+  `LayerSupervisor`. The supervisor queries the current layer every 50 ms and
+  still consumes `LayerChange` notifications on the same control connection.
+  If the layer stays `mouse` 150 ms after `CapsLock` is up, it sends
+  `ActOnFakeKey etp-release-layer` (retried every 500 ms). Do not remove the
+  physical gating or the repair action when changing layer handling.
+- Install the exit-guard hook after kanata's hook (LL hooks run newest-first).
+  `start_engine` sleeps 200 ms after readiness before installing it; kanata
+  exposes no hook-readiness signal, so this is a startup ordering window, not
+  a hard guarantee. Keep the callback free of locks, logging, allocation and
+  injection: it only reads physical key state and calls the hook chain.
 - Do not count every `SyncOutcome::Corrected` as a failure. Normal rapid
   hold/release cycles correct the touchpad in both directions; only repeated
   corrections for the same desired state without an `InSync` reset (or actual
-  `Err` results) should advance the 60 s idle backoff. Layer changes and
-  `InSync` clear backoff and last-correction state, and the watchdog idle tick
-  is 250 ms so a deferred release is rechecked promptly.
-- `Engine::apply_config` updates repeat-filter keys/pause state only after
-  kanata confirms `ReloadResult`. A failed reload therefore leaves the filter
-  matching the engine's last accepted configuration.
+  `Err` results) advance backoff. Layer changes and `InSync` clear backoff and
+  last-correction state, and the watchdog idle tick is 250 ms so a deferred
+  release is rechecked promptly. Backoff is 60 s only for the on direction;
+  the off direction uses 2 s so failures cannot leave the touchpad on for a
+  minute.
+- `Engine::apply_config` updates the supervisor's enabled flag only after
+  kanata confirms `ReloadResult`. A failed reload therefore leaves the
+  supervisor matching the engine's last accepted configuration.
 - The tray PNGs are generated by `assets/make_icons.py` with Pillow. Rebuild
   `icon_32.png`, `icon_off_32.png` and `icon_layer_32.png` together when the
   source artwork changes, and keep the README/docs asset notes in sync.
@@ -426,7 +484,7 @@ change.
   field. When adding a settings field, update `SettingsDto`, the frontend
   `SettingsPayload`/`SettingsDraft`, `preview.ts`, `draftFromSettings`,
   `settingsFromDraft` and `isDraftDirty` together.
-- `AppState.system_language` is sampled from `GetUserDefaultUILanguage` at
+- `AppState.system_language` is sampled from `sys_locale::get_locale()` at
   startup; a Windows display-language change takes effect on the next launch.
   The light/dark theme stays live via CSS `prefers-color-scheme`. Language
   changes do not alter `backend-status`, so `save_settings` calls

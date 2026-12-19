@@ -69,9 +69,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `capslock_key` field is still ignored. Release/test-build package and binary
   names come from `app/Cargo.toml`, while the release version is the shared
   workspace version.
-- **Input engine and safety** — dynamic loopback control port, confirmed
-  reload responses, atomic generated-config writes, and the repeat filter
-  still installed lazily after kanata's hook.
+- **Input engine and safety** — embedded kanata 1.13.0, a dynamic loopback
+  control port, confirmed reload responses, atomic generated-config writes,
+  and a layer supervisor that reconciles notifications against periodic
+  current-layer queries and physical `CapsLock` state. Mouse-layer clicks use
+  virtual keys with explicit press/release actions, so held-key auto-repeat
+  cannot re-emit mouse-button-down events. The exit-chord guard is
+  installed after kanata's hook and reads physical key state instead of
+  carrying a stale chord bitfield.
 - **Settings saves** — a language-only save persists and refreshes the tray
   without reloading kanata; input changes still hot-apply through the
   confirmed reload.
@@ -103,17 +108,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Legacy binding casing** — legacy short key names in existing config files
   are normalised to canonical W3C codes (`q` becomes `KeyQ`) when loaded, so
   defaults, legacy bindings and newly captured keys all display the same way.
-- **Intermittent stuck layer and input failures** — the watchdog counted every
-  successful touchpad correction as a failure, so normal rapid hold/release
-  cycles could trigger a 60 s idle backoff and leave the touchpad on after the
-  layer ended. Layer changes now clear correction/backoff state, only repeated
-  corrections for the same desired state or actual sync errors count, and
-  idle sampling is 250 ms. The secondary keyboard hook now blocks kanata's
-  hard-coded `LControl+Space+Escape` emergency-exit chord, relays physical
-  CapsLock/layer-key releases back into kanata, and recovers stale held-bit
-  state after a missed key-up. Layer events are logged, repeat-filter state
-  updates only after a confirmed reload, and chord injection releases its
-  modifiers if a `SendInput` step fails.
+- **Intermittent stuck layer and rapid re-presses** — the watchdog counted
+  every successful touchpad correction as a failure, so normal rapid
+  hold/release cycles could trigger a 60 s idle backoff and leave the touchpad
+  on after the layer ended. Layer changes now clear correction/backoff state,
+  only repeated corrections for the same desired state or actual sync errors
+  count, and idle sampling is 250 ms. Turning the touchpad off now uses a
+  bounded 2 s failure pause instead of the 60 s on-direction backoff.
+  The embedded kanata brings upstream fixes for layer notifications and
+  tap-hold re-press handling; the mouse layer emits each click through one
+  virtual key press/release pair so hardware auto-repeat no longer causes
+  stutter or a second physical click. The engine supervisor checks physical
+  `CapsLock`, reports the layer off immediately when the key is up, and sends
+  a generated virtual-key repair action to release a layer that kanata failed
+  to leave. The lock-free secondary hook now only blocks kanata's
+  `LControl+Space+Escape` process-exit chord, using `GetAsyncKeyState` rather
+  than accumulated key bits.
+- **Unsafe and waiver surface** — removed the secondary auto-repeat filter and
+  release relay, eliminating their shared locks and held-bit state from the
+  low-level hook path. Display-language detection now uses `sys-locale`
+  instead of a custom FFI call. Remaining `etp-ffi` calls use function-local
+  `#[expect(unsafe_code)]` with a reason, so a waiver fails the build once it
+  is no longer needed.
 - **Dismissible backend errors** — a successful settings save and the dismiss
   action now clear the stored error in Rust, so the error banner does not
   reappear after dismissal or a later save.

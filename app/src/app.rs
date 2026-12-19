@@ -36,11 +36,6 @@ const TRAY_ICON_OFF_PNG: &[u8] = include_bytes!("../../assets/icon_off_32.png");
 const TRAY_ICON_LAYER_PNG: &[u8] = include_bytes!("../../assets/icon_layer_32.png");
 /// How often the tray polls for layer or watchdog changes.
 const STATUS_POLL_INTERVAL: Duration = Duration::from_millis(100);
-/// Mask for the primary language ID in a Windows LANGID.
-const PRIMARY_LANGUAGE_MASK: u16 = 0x03ff;
-/// Windows primary language ID for Chinese variants.
-const LANG_CHINESE: u16 = 0x04;
-
 /// Resolved interface language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -61,9 +56,12 @@ impl UiLanguage {
         }
     }
 
-    /// Map a Windows LANGID to Chinese or the English fallback.
-    fn from_language_id(language_id: u16) -> Self {
-        if language_id & PRIMARY_LANGUAGE_MASK == LANG_CHINESE {
+    /// Map the preferred system locale to Chinese or the English fallback.
+    fn from_locale(locale: Option<&str>) -> Self {
+        let primary = locale
+            .and_then(|locale| locale.split(['-', '_']).next())
+            .unwrap_or_default();
+        if primary.eq_ignore_ascii_case("zh") {
             Self::Zh
         } else {
             Self::En
@@ -138,7 +136,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
-    let system_language = UiLanguage::from_language_id(etp_ffi::locale::user_ui_language_id());
+    let system_language = UiLanguage::from_locale(sys_locale::get_locale().as_deref());
     let log_path =
         enable_touchpad_backend::logging::log_path().map(|path| path.display().to_string());
     let (backend, startup_error) = match Backend::start() {
@@ -755,11 +753,13 @@ mod tests {
     }
 
     #[test]
-    fn language_ids_use_the_primary_language() {
-        assert_eq!(UiLanguage::from_language_id(0x0804), UiLanguage::Zh);
-        assert_eq!(UiLanguage::from_language_id(0x0404), UiLanguage::Zh);
-        assert_eq!(UiLanguage::from_language_id(0x0409), UiLanguage::En);
-        assert_eq!(UiLanguage::from_language_id(0x0411), UiLanguage::En);
+    fn locales_use_the_primary_language() {
+        assert_eq!(UiLanguage::from_locale(Some("zh-CN")), UiLanguage::Zh);
+        assert_eq!(UiLanguage::from_locale(Some("zh-Hant-TW")), UiLanguage::Zh);
+        assert_eq!(UiLanguage::from_locale(Some("ZH_hans")), UiLanguage::Zh);
+        assert_eq!(UiLanguage::from_locale(Some("en-US")), UiLanguage::En);
+        assert_eq!(UiLanguage::from_locale(Some("ja-JP")), UiLanguage::En);
+        assert_eq!(UiLanguage::from_locale(None), UiLanguage::En);
         assert_eq!(native_text(UiLanguage::Zh).enable, "启用");
         assert_eq!(native_text(UiLanguage::Zh).settings, "设置…");
     }

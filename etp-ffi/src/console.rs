@@ -16,22 +16,28 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
 /// Ensure the process owns a hidden console when it does not already have one.
 ///
 /// This is safe to call more than once and from any thread. It must run before
-/// kanata's event loop starts.
-#[allow(unsafe_code)]
-pub fn claim_hidden_console() {
+/// kanata's event loop starts. Returns `false` only when the process has no
+/// console and Windows refuses to allocate one, the condition that would make
+/// kanata panic when it tries to attach to the parent console.
+#[expect(
+    unsafe_code,
+    reason = "AllocConsole/GetConsoleWindow/ShowWindow are Win32 console APIs"
+)]
+pub fn claim_hidden_console() -> bool {
     // SAFETY: AllocConsole/GetConsoleWindow/ShowWindow take no pointers and
     // are valid for any process. We only hide the console we just allocated;
     // an existing console (terminal-hosted debug build) is left visible.
     unsafe {
         if !GetConsoleWindow().is_null() {
-            return;
+            return true;
         }
         if AllocConsole() == 0 {
-            return;
+            return false;
         }
         let window = GetConsoleWindow();
         if !window.is_null() {
             let _ = ShowWindow(window, SW_HIDE);
         }
+        !GetConsoleWindow().is_null()
     }
 }

@@ -15,6 +15,7 @@ enable-touchpad-backend = { version = "0.1.0", path = ".." }
 etp-ffi = { version = "0.1.0", path = "../etp-ffi" }
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
+sys-locale = "0.3.2"
 tauri = { version = "2", default-features = false, features = ["wry", "tray-icon", "image-png", "common-controls-v6"] }
 tauri-plugin-single-instance = "2"
 

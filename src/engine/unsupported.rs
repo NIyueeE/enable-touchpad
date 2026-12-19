@@ -2,7 +2,7 @@
 
 use crate::config::AppConfig;
 use crate::error::BackendError;
-use std::sync::mpsc::SyncSender;
+use std::sync::mpsc::Sender;
 
 use super::LayerEvent;
 
@@ -30,7 +30,7 @@ impl Engine {
 /// Always returns an error on this platform.
 pub fn start_engine(
     _config: &AppConfig,
-    _layer_events: SyncSender<LayerEvent>,
+    _layer_events: Sender<LayerEvent>,
 ) -> Result<Engine, BackendError> {
     Err(BackendError::new(
         "enable-touchpad has no input engine backend for this platform",
