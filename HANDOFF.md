@@ -80,23 +80,29 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
 - **Layer supervisor**: one persistent loopback connection per engine both
   consumes kanata notifications and sends `RequestCurrentLayerName` every
   50 ms, so a lost notification cannot leave the layer state stale. It reads
-  the physical CapsLock high bit through `GetAsyncKeyState`. The effective
-  touchpad layer state is `feature_enabled && current layer is mouse &&
-  physical CapsLock is down`; releasing CapsLock therefore reports off
-  immediately even if kanata missed the release. If kanata still reports the
-  mouse layer 150 ms after CapsLock is up, the supervisor sends
-  `ActOnFakeKey` for `etp-release-layer` (retried every 500 ms) and logs the
-  repair. A dropped connection also reports off until a fresh query answers.
-  The supervisor retries a failed exit-guard install every 2 s.
+  `CapsLock` down/up state observed by the exit-guard hook rather than
+  `GetAsyncKeyState`. The effective touchpad state is
+  `feature_enabled && kanata layer is mouse`, except once the hook has
+  positively observed a `CapsLock` release. Before any hook observation (or
+  if hook ordering keeps it from seeing mapped keys), the kanata layer drives
+  the touchpad, so a background hardware-query failure cannot block holds.
+  If kanata still reports the mouse layer 150 ms after a hook-observed
+  release, the supervisor sends `ActOnFakeKey` for `etp-release-layer`
+  (retried every 500 ms) and logs the repair. A dropped connection reports
+  off until a fresh query answers. Hardware state is logged only as a
+  diagnostic comparison.
 - **Exit guard**: the only low-level keyboard hook is a lock-free, allocation-free
-  callback installed 200 ms after engine readiness (LL hooks run newest-first,
-  so it runs before kanata's hook). It blocks the key-down that completes
-  kanata's hard-coded `LControl+Space+Escape` chord, because the non-GUI build
-  calls `process::exit`. It queries physical state with `GetAsyncKeyState`, so
-  stale tracked bits cannot leave Escape blocked. It performs no logging,
-  locking or injection. The 200 ms ordering delay is best-effort because
-  kanata exposes no hook-readiness signal; installation is retried if it
-  fails. The tray Quit action remains the supported exit.
+  callback installed by a dedicated installer thread 500 ms after engine
+  readiness (LL hooks run newest-first, so it runs before kanata's hook). It
+  blocks the key-down that completes kanata's hard-coded
+  `LControl+Space+Escape` chord, because the non-GUI build calls
+  `process::exit`, and atomically records `CapsLock` down/up events for the
+  supervisor. Chord checks use `GetAsyncKeyState`, so stale tracked bits
+  cannot leave Escape blocked. It performs no logging, locking or injection.
+  The 500 ms ordering delay is best-effort because kanata exposes no
+  hook-readiness signal; installation retries every 2 s if it fails, while
+  the layer supervisor starts immediately. The tray Quit remains the
+  supported exit.
 - **Watchdog**: restored `managed` state. Enabling enforces off; disabling
   does a bounded, settle-aware final off check before unmanaging. The
   sync lock prevents a stale layer event from racing unmanage. The watchdog
@@ -124,7 +130,9 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   re-disable Enable. A startup backend failure still leaves a tray and shows
   the error window.
 - **Tauri commands**: `editor_state`, `save_settings`, `clear_backend_error`,
-  `quit_app`. Backend
+  `copy_diagnostics`, `quit_app`. `copy_diagnostics` builds version, status,
+  settings, log path and the latest 64 KiB of the log, then puts it on the
+  clipboard via `arboard`; nothing is uploaded. Backend
   status (including `layer_active`) is pushed to the window as the
   `backend-status` event; `editor_state` also returns `system_language` and
   `save_settings` refreshes native tray labels. Capability
@@ -147,7 +155,8 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   three click bindings captured by pressing a key, Esc cancels, inline
   duplicate/unsupported-key errors, save applies live, pause/unavailable
   guidance reuses the footer message row only when form feedback is empty, and
-  a fatal error screen with Quit. The always-present closing-to-tray sentence
+  a fatal error screen with Copy diagnostics and Quit. A 28px copy diagnostics
+  button sits beside the status pill. The always-present closing-to-tray sentence
   and footer-note row are gone. Invalid delay text gets an error border with
   its message in the footer message row. The window is
   464×640 with no master switch by design. Its status pill shows Paused,
@@ -187,7 +196,7 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   `assets/**` is no longer docs-only because the app uses assets at build and
   runtime.
 - **Verification this session**: `just verify` passed (Linux, 2026-12-19;
-  16 frontend tests, 31 backend tests plus the CLI smoke test, strict clippy and
+  16 frontend tests, 32 backend tests plus the CLI smoke test, strict clippy and
   frontend check/build); `just check` passed end to end (fast and heavy hooks);
   `just deps` passed (cargo audit/deny and pnpm audit clean; cargo deny reports
   duplicate-version warnings); `just build-release` passed (Linux stub),
@@ -208,14 +217,21 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   hint, the footer is ~58px (down from ~85px), and paused/unavailable guidance
   fits the message row without growing it. The dev container has no CJK fonts,
   so the preview draws Chinese as missing-glyph boxes; glyph rendering needs
-  the Windows test build. The dark-theme tokens were rendered by overriding the
+  the Windows test build. The diagnostics pass measured the header copy button
+  after the status pill at 464×640 in active, layer-active and unavailable
+  states (English and Chinese; widest English layer state ends inside the
+  content box) and checked the fatal-screen Copy diagnostics button; the
+  preview `copyDiagnostics` mock is intentionally a no-op, so real clipboard
+  content still needs the Windows build. The dark-theme tokens were rendered
+  by overriding the
   CSS variables in that preview; the normal path follows system
   `prefers-color-scheme`. A Windows test build still needs the visual check,
   and real Windows runtime testing of the reload wakeup, tray Enable, config
   creation, tray icon states, system-language default, language override, theme
-  default, virtual-key clicks, layer-supervisor repair, exit guard and
-  off-direction watchdog retry is still pending; the Windows test build and
-  platform test jobs run in CI after the commit is pushed.
+  default, virtual-key clicks, CapsLock hold entry, layer-supervisor repair,
+  exit guard, diagnostic clipboard content and off-direction watchdog retry is
+  still pending; the Windows test build and platform test jobs run in CI after
+  the commit is pushed.
 - **Release state**: `v0.1.0` is the released baseline. This work is under
   `## [Unreleased]`; no new tag was cut (agents never tag without an explicit
   human request).
@@ -273,11 +289,17 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   and its release relay. `windows-sync-keystates` stays explicitly `none`.
   The dependency also brings kanata's gamepad support dependencies.
 - **The layer supervisor is authoritative, not just notification-driven**:
-  it polls `RequestCurrentLayerName` and gates the reported layer on the
-  physical `CapsLock` high bit. A layer that outlives CapsLock is reported off
-  at once and repaired with the generated `etp-release-layer` virtual key.
-  This covers missing notifications, missed releases, and rapid release/press
-  cycles without injecting duplicate key events into kanata.
+  it polls `RequestCurrentLayerName` and follows the kanata layer by default.
+  Only a positive `CapsLock` release observed by the exit-guard hook marks
+  the layer off; that observation also schedules the generated
+  `etp-release-layer` repair if kanata keeps the layer active. This covers
+  missing notifications, missed releases, and rapid release/press cycles
+  without depending on `GetAsyncKeyState`, which can fail in background
+  desktop contexts. Hardware state is recorded only for diagnostics.
+- **Diagnostics are local-first**: logs are RFC 3339-timestamped and written
+  continuously to `enable-touchpad.log`; the settings copy button (and fatal
+  screen) collects state and the log tail onto the clipboard. There is no
+  telemetry endpoint and no automatic upload.
 - **`feature_enabled` was re-added** after the user requested the tray switch;
   do not remove it again as an accident. `Settings` excludes it.
 - **Tray and layer feedback**: `BackendStatus` exposes `layer_active`; the app
@@ -320,9 +342,12 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   release/re-press after entering the layer, and quick hold/release of the
   click keys. Confirm the layer and touchpad never stay active after CapsLock
   is up, the three mouse keys keep working, and `LControl+Space+Escape` no
-  longer terminates the app. If any intermittent failure remains, capture
-  `%APPDATA%\enable-touchpad\enable-touchpad.log` with approximate actions and
-  times.
+  longer terminates the app. Confirm a normal CapsLock hold still enters the
+  mouse layer even when the app is in the background, then press the header
+  copy-diagnostics button and verify the clipboard contains the version,
+  status, settings and recent timestamped log lines. If any intermittent
+  failure remains, send that copied report or
+  `%APPDATA%\enable-touchpad\enable-touchpad.log` with the action sequence.
   The UI was checked via the Vite preview, not inside WebView2.
 - **No full engine stop**: `Backend::shutdown` turns the touchpad off and stops
   the watchdog, but kanata's hook threads live until process exit. The Tauri
@@ -334,7 +359,7 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   release `panic = "abort"` profile. A restartable engine would need to
   uninstall hooks and rebuild the embedded stack; not implemented.
 - **Exit-guard ordering is best-effort**: kanata exposes no hook-readiness
-  signal, so the guard is installed after a 200 ms startup delay and relies on
+  signal, so the guard is installed after a 500 ms startup delay and relies on
   the low-level hook chain running newest-first. A machine that takes longer
   than that to enter kanata's hook could leave the emergency chord unblocked
   for that startup window. A deterministic fix would need an upstream hook
@@ -385,6 +410,12 @@ change.
   Options are localized `System` plus autonyms `English` and `中文`. The
   selector previews the draft language immediately; Save persists it and
   updates the native tray labels/tooltips.
+- A 28×28 copy-diagnostics icon button follows the status pill in the header.
+  At 464px the widest English state (`LAYER ACTIVE`) still leaves the header
+  inside its 408px content width; Chinese is narrower. The button uses
+  `title`/`aria-label` and shows `Diagnostics copied…` through the existing
+  footer message row. The fatal screen adds a text Copy diagnostics button
+  before Quit and reports its result in the footer note.
 - Validation errors render in the footer message row instead of below the
   gauge. That row already reserves the button height, so an error does not
   change the content height or start a scrollbar. The input gets an error
@@ -452,17 +483,22 @@ change.
   remove the `defvirtualkeys` indirection. The virtual-key press/release
   actions are what stop Windows auto-repeat from turning a held key into
   repeated mouse-button-down events without a second filtering hook.
-- The effective layer is gated on physical `CapsLock` down in
-  `LayerSupervisor`. The supervisor queries the current layer every 50 ms and
-  still consumes `LayerChange` notifications on the same control connection.
-  If the layer stays `mouse` 150 ms after `CapsLock` is up, it sends
-  `ActOnFakeKey etp-release-layer` (retried every 500 ms). Do not remove the
-  physical gating or the repair action when changing layer handling.
+- `LayerSupervisor` follows the kanata layer by default. Only an
+  exit-guard hook observation of a `CapsLock` release (`seen && !down`) turns
+  the effective layer off; this lets a hold work even when background
+  `GetAsyncKeyState` reads false or the hook has not observed `CapsLock` yet.
+  If the layer stays `mouse` 150 ms after an observed release, the supervisor
+  sends `ActOnFakeKey etp-release-layer` (retried every 500 ms). Do not make
+  `GetAsyncKeyState` a gate for layer activation again; it is diagnostic-only.
+  The supervisor also queries the current layer every 50 ms and consumes
+  `LayerChange` notifications on the same control connection.
 - Install the exit-guard hook after kanata's hook (LL hooks run newest-first).
-  `start_engine` sleeps 200 ms after readiness before installing it; kanata
+  A dedicated installer thread waits 500 ms after engine readiness before
+  installing it, while the layer supervisor starts immediately. kanata
   exposes no hook-readiness signal, so this is a startup ordering window, not
   a hard guarantee. Keep the callback free of locks, logging, allocation and
-  injection: it only reads physical key state and calls the hook chain.
+  injection: it only updates atomic CapsLock observation, checks physical
+  chord keys and calls the hook chain.
 - Do not count every `SyncOutcome::Corrected` as a failure. Normal rapid
   hold/release cycles correct the touchpad in both directions; only repeated
   corrections for the same desired state without an `InSync` reset (or actual
@@ -489,6 +525,11 @@ change.
   The light/dark theme stays live via CSS `prefers-color-scheme`. Language
   changes do not alter `backend-status`, so `save_settings` calls
   `update_tray` directly to relabel the native menu and tooltip.
+- Logs are opened in append mode and timestamped with local RFC 3339 times at
+  `Info` and above. `logging::recent_log_text` reads only the final 64 KiB and
+  drops a partial leading line; `copy_diagnostics` uses `arboard` on the
+  Windows target. The diagnostics report contains no network call and no
+  typed-text log (kanata key events are below `Info`).
 - `pnpm/action-setup` is pinned to a dereferenced commit SHA; update action
   pins together with their comments.
 - The settings window's close button hides it; only tray Quit (or the fatal

@@ -30,6 +30,8 @@ describe("message catalogs", () => {
         expect(zh.delayErrorRange(50, 1000)).toContain("50");
         expect(zh.delayErrorRange(50, 1000)).toContain("1000");
         expect(zh.bindingLabels.leftClickKey).toBe("左键");
+        expect(zh.copyDiagnostics).toBe("复制诊断信息");
+        expect(messagesFor("en").copyDiagnostics).toBe("Copy diagnostics");
         expect(messagesFor("en").statusLayerActive).toBe("Layer active");
     });
 });

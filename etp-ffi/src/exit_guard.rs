@@ -13,12 +13,14 @@
 //! far inside Windows' low-level-hook timeout and makes the physical key state
 //! authoritative, so a missed key-up cannot leave Escape permanently blocked.
 //!
-//! The same crate exposes [`capslock_is_down`] for the engine supervisor. The
-//! supervisor uses it to turn the touchpad off and repair a layer that outlived
-//! the physical CapsLock release.
+//! The hook also records the physical `CapsLock` down/up state for the engine
+//! supervisor, using only atomics in the callback. [`capslock_observation`]
+//! is the event-driven source for turning the touchpad off and repairing a
+//! layer that outlived the key; [`capslock_hardware_is_down`] is a separate
+//! diagnostic comparison.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
@@ -27,7 +29,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG,
-    SetWindowsHookExW, TranslateMessage, WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
+    SetWindowsHookExW, TranslateMessage, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN,
+    WM_SYSKEYUP,
 };
 
 /// The installed hook handle, for `CallNextHookEx`.
@@ -36,6 +39,23 @@ static HHOOK: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static INSTALLED: OnceLock<()> = OnceLock::new();
 /// Serializes concurrent installation attempts.
 static INSTALL_LOCK: Mutex<()> = Mutex::new(());
+/// Whether the hook has observed any physical `CapsLock` event.
+static CAPSLOCK_SEEN: AtomicBool = AtomicBool::new(false);
+/// Whether the latest hook-observed physical `CapsLock` event was a key-down.
+static CAPSLOCK_DOWN: AtomicBool = AtomicBool::new(false);
+/// Number of hook-observed `CapsLock` down/up transitions (auto-repeat excluded).
+static CAPSLOCK_TRANSITIONS: AtomicU64 = AtomicU64::new(0);
+
+/// Event-driven physical `CapsLock` state observed by the exit-guard hook.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CapsLockObservation {
+    /// Whether this hook has seen at least one physical `CapsLock` event.
+    pub seen: bool,
+    /// Whether the latest physical `CapsLock` event was a key-down.
+    pub down: bool,
+    /// Count of observed down/up transitions, excluding key auto-repeat.
+    pub transitions: u64,
+}
 
 /// Install the exit-guard hook. Call **after** kanata installed its hook.
 ///
@@ -68,14 +88,41 @@ pub fn install() -> Result<(), String> {
     Ok(())
 }
 
-/// Whether physical CapsLock is currently held down.
+/// Physical `CapsLock` state recorded by the exit-guard hook.
 ///
-/// This reads the high bit of Windows' asynchronous key state. It is used by
-/// the engine supervisor to decide whether a reported mouse layer is real or
-/// outlived the key.
+/// This is event-driven and independent of `GetAsyncKeyState`, which can
+/// disagree in background or non-active-desktop situations. `seen` is `false`
+/// until the hook observes a `CapsLock` event, letting callers avoid acting on
+/// an uninitialised state.
 #[must_use]
-pub fn capslock_is_down() -> bool {
+pub fn capslock_observation() -> CapsLockObservation {
+    CapsLockObservation {
+        seen: CAPSLOCK_SEEN.load(Ordering::Acquire),
+        down: CAPSLOCK_DOWN.load(Ordering::Acquire),
+        transitions: CAPSLOCK_TRANSITIONS.load(Ordering::Acquire),
+    }
+}
+
+/// Whether physical `CapsLock` is currently held down according to Windows'
+/// asynchronous hardware state. Used for diagnostics only.
+///
+/// This reads the high bit of `GetAsyncKeyState`. It has documented failure
+/// cases when the desktop is not active, so it must not gate the layer.
+#[must_use]
+pub fn capslock_hardware_is_down() -> bool {
     key_is_down(VK_CAPITAL)
+}
+
+/// Record one physical `CapsLock` key-down/key-up in the hook.
+fn observe_capslock(vk: u32, down: bool) {
+    if vk != u32::from(VK_CAPITAL) {
+        return;
+    }
+    let previous_down = CAPSLOCK_DOWN.swap(down, Ordering::AcqRel);
+    CAPSLOCK_SEEN.store(true, Ordering::Release);
+    if previous_down != down {
+        let _ = CAPSLOCK_TRANSITIONS.fetch_add(1, Ordering::AcqRel);
+    }
 }
 
 /// Whether the key-down for `vk` would complete kanata's exit chord.
@@ -160,8 +207,13 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         let injected = info.flags & LLKHF_INJECTED != 0;
         if !injected {
             let message = u32::try_from(wparam).unwrap_or_default();
-            if matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN) && completes_exit_chord(info.vkCode) {
-                return 1;
+            if matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN) {
+                observe_capslock(info.vkCode, true);
+                if completes_exit_chord(info.vkCode) {
+                    return 1;
+                }
+            } else if matches!(message, WM_KEYUP | WM_SYSKEYUP) {
+                observe_capslock(info.vkCode, false);
             }
         }
     }
@@ -171,7 +223,11 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
 
 #[cfg(test)]
 mod tests {
-    use super::{VK_ESCAPE, VK_LCONTROL, VK_SPACE, completes_exit_chord};
+    use super::{
+        CAPSLOCK_DOWN, CAPSLOCK_SEEN, CAPSLOCK_TRANSITIONS, VK_CAPITAL, VK_ESCAPE, VK_LCONTROL,
+        VK_SPACE, capslock_observation, completes_exit_chord, observe_capslock,
+    };
+    use std::sync::atomic::Ordering;
 
     #[test]
     fn unrelated_keys_do_not_complete_the_exit_chord() {
@@ -179,5 +235,34 @@ mod tests {
         assert!(!completes_exit_chord(u32::from(VK_LCONTROL)));
         assert!(!completes_exit_chord(u32::from(VK_SPACE)));
         assert!(!completes_exit_chord(u32::from(VK_ESCAPE)));
+    }
+
+    #[test]
+    fn capslock_observation_tracks_transitions_but_not_auto_repeat() {
+        CAPSLOCK_SEEN.store(false, Ordering::Relaxed);
+        CAPSLOCK_DOWN.store(false, Ordering::Relaxed);
+        CAPSLOCK_TRANSITIONS.store(0, Ordering::Relaxed);
+        observe_capslock(0x41, true);
+        assert!(!capslock_observation().seen);
+        observe_capslock(u32::from(VK_CAPITAL), true);
+        assert_eq!(
+            capslock_observation(),
+            super::CapsLockObservation {
+                seen: true,
+                down: true,
+                transitions: 1,
+            }
+        );
+        observe_capslock(u32::from(VK_CAPITAL), true);
+        assert_eq!(capslock_observation().transitions, 1);
+        observe_capslock(u32::from(VK_CAPITAL), false);
+        assert_eq!(
+            capslock_observation(),
+            super::CapsLockObservation {
+                seen: true,
+                down: false,
+                transitions: 2,
+            }
+        );
     }
 }

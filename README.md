@@ -30,8 +30,8 @@ still toggles Caps Lock.
   layer is held and off otherwise. It reads the official Windows 11
   precision-touchpad state and only sends the documented Ctrl+Win+F24 toggle
   when a correction is needed. The engine supervisor also polls the current
-  layer and physical `CapsLock` state, turns the touchpad off immediately
-  when `CapsLock` is up, and forces a stuck mouse layer to release.
+  layer and turns the touchpad off immediately when the keyboard hook observes
+  a `CapsLock` release, then forces a stuck mouse layer to release.
 - **Persistent tray master switch** — the tray menu has exactly three items:
   **Enable**, **Settings…**, and **Quit** (in the active UI language).
   Disabling persists across restarts; `CapsLock` returns to Windows behaviour
@@ -43,6 +43,10 @@ still toggles Caps Lock.
   `config.json` atomically and hot-applies input changes without restarting.
   The status pill follows the tray Enable switch and mouse-layer activity
   live. Closing the window hides it to the tray.
+- **Diagnostics** — a copy button beside the status pill (and on the fatal
+  screen) copies version, runtime state, settings, log path and the latest log
+  lines to the clipboard. Nothing is uploaded automatically; log lines carry
+  local RFC 3339 timestamps.
 - **Safe shutdown** — quitting turns the touchpad off and stops the watchdog,
   even if the layer is held. A second launch focuses the existing window.
 
@@ -127,7 +131,8 @@ it for `hold_delay_ms` to open the layer, then release it to return to normal
 behaviour. `just check` runs the full local chain and `just verify` runs the
 deterministic CI/release chain. `enable-touchpad --version` prints the version
 and exits; use a terminal (or a debug build) to see the output. Logs go to
-`%APPDATA%\enable-touchpad\enable-touchpad.log`.
+`%APPDATA%\enable-touchpad\enable-touchpad.log`; the settings copy button
+collects its recent lines for support.
 
 ## Development
 

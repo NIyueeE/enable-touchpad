@@ -45,6 +45,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Windows console guard** — the app gives itself a hidden console before
   kanata's hook starts, avoiding an upstream `AttachConsole` panic when a
   GUI-subsystem build is launched from PowerShell or cmd.
+- **Diagnostics report** — a copy icon beside the settings status pill (and a
+  Copy diagnostics button on the fatal screen) copies version, state,
+  settings, log path and the latest 64 KiB of the log to the clipboard.
+  Nothing is uploaded automatically. Log lines now use local RFC 3339
+  timestamps so copied reports line up with event times.
 
 ### Changed
 
@@ -72,11 +77,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Input engine and safety** — embedded kanata 1.13.0, a dynamic loopback
   control port, confirmed reload responses, atomic generated-config writes,
   and a layer supervisor that reconciles notifications against periodic
-  current-layer queries and physical `CapsLock` state. Mouse-layer clicks use
-  virtual keys with explicit press/release actions, so held-key auto-repeat
-  cannot re-emit mouse-button-down events. The exit-chord guard is
-  installed after kanata's hook and reads physical key state instead of
-  carrying a stale chord bitfield.
+  current-layer queries. Mouse-layer clicks use virtual keys with explicit
+  press/release actions, so held-key auto-repeat cannot re-emit
+  mouse-button-down events. The exit-chord guard is installed after kanata's
+  hook, reads physical chord state instead of carrying a stale bitfield, and
+  records event-driven `CapsLock` state for the supervisor.
 - **Settings saves** — a language-only save persists and refreshes the tray
   without reloading kanata; input changes still hot-apply through the
   confirmed reload.
@@ -119,11 +124,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tap-hold re-press handling; the mouse layer emits each click through one
   virtual key press/release pair so hardware auto-repeat no longer causes
   stutter or a second physical click. The engine supervisor checks physical
-  `CapsLock`, reports the layer off immediately when the key is up, and sends
-  a generated virtual-key repair action to release a layer that kanata failed
-  to leave. The lock-free secondary hook now only blocks kanata's
+  `CapsLock` releases observed by the exit guard, reports off immediately when
+  a release is observed, and sends a generated virtual-key repair action to
+  release a layer that kanata failed to leave. Layer activation never depends
+  on `GetAsyncKeyState`; hardware state is logged only as a diagnostic. The
+  lock-free secondary hook now only blocks kanata's
   `LControl+Space+Escape` process-exit chord, using `GetAsyncKeyState` rather
   than accumulated key bits.
+- **CapsLock hold regression** — a regression could keep `CapsLock` hold from
+  entering the layer because the supervisor gated layer state on background
+  `GetAsyncKeyState` results. The supervisor now follows the kanata layer
+  until the exit-guard hook positively observes a `CapsLock` release. The
+  guard installs after a 500 ms startup ordering window with retries while the
+  supervisor starts immediately, and forwarding state changes are logged with
+  both hook and hardware observations for diagnosis.
 - **Unsafe and waiver surface** — removed the secondary auto-repeat filter and
   release relay, eliminating their shared locks and held-bit state from the
   low-level hook path. Display-language detection now uses `sys-locale`
@@ -139,7 +153,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shorter.
 - Updated locked dependencies flagged by cargo-deny: serde_json 1.0.157,
   serde 1.0.230, clipboard-win 5.5.0 and pin-project-lite 0.2.19 clear new
-  advisories and yanked-version errors.
+  advisories and yanked-version errors; `log` is updated to 0.4.35.
 - **Settings window alignment** — the delay value is centered as a compact
   value/unit pair and baseline-aligned; the pause and touchpad-unavailable
   notices moved into the status pill and footer so the normal layouts fit

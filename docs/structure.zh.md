@@ -11,19 +11,19 @@
 | `src/keys.rs` | 可绑定键白名单、W3C/旧短名解析与 Windows VK 映射 |
 | `src/generator.rs` | kanata 生成器:点按/按住 CapsLock、带强制释放修复动作的虚拟键鼠标层,以及禁用时的直通配置 |
 | `src/paths.rs` | 跨平台用户数据目录解析 |
-| `src/logging.rs` | 文件日志初始化、可执行文件目录回退与日志路径 |
+| `src/logging.rs` | 本地 RFC 3339 文件日志、可执行文件目录回退、日志路径与诊断用有界尾部读取 |
 | `src/instance.rs` | 基于操作系统文件锁的单实例保护 |
 | `src/engine/mod.rs` | 引擎边界、编译期平台选择与 `LayerEvent` |
-| `src/engine/windows.rs` | 内嵌 kanata、动态回环控制端口、确认式重载、检查物理 CapsLock 并修复卡层的层监督线程 |
+| `src/engine/windows.rs` | 内嵌 kanata、动态回环控制端口、确认式重载、根据钩子观察到的 CapsLock 松开修复卡层的层监督线程 |
 | `src/engine/unsupported.rs` | 非 Windows 引擎占位 |
 | `src/touchpad/mod.rs` | 唯一平台切口:`Touchpad` trait、`SyncOutcome`、编译期 `current()` |
 | `src/touchpad/windows.rs` | Windows 11 精确式触摸板状态查询与 Ctrl+Win+F24 组合键控制 |
 | `src/touchpad/unsupported.rs` | 非 Windows 触摸板占位 |
 | `src/watchdog.rs` | 受管理的目标状态策略、settle 守卫、失败退避与最终关闭清理 |
-| `etp-ffi/` | 仅 Windows 的 FFI 叶子:触摸板状态、组合键注入、退出组合键键盘拦截与隐藏控制台保护 |
+| `etp-ffi/` | 仅 Windows 的 FFI 叶子:触摸板状态、组合键注入、带 CapsLock 观察的退出组合键键盘拦截与隐藏控制台保护 |
 | `app/Cargo.toml` | 产品包 `enable-touchpad`;Tauri 依赖只在 Windows 存在 |
 | `app/src/main.rs` | 产品入口:版本参数、Windows Tauri 启动、非 Windows 占位 |
-| `app/src/app.rs` | 本地化托盘菜单/工具提示、设置窗口、单实例回调、Tauri 命令与后端状态桥接 |
+| `app/src/app.rs` | 本地化托盘菜单/工具提示、设置窗口、单实例回调、Tauri 命令、后端状态桥接与诊断剪贴板报告 |
 | `app/tauri.conf.json` | 窗口、CSP、capability 与 bundle 配置 |
 | `app/capabilities/settings.json` | 设置窗口订阅后端状态事件的最小权限 capability |
 | `app/build.rs` | 仅 Windows 目标运行 `tauri-build` |

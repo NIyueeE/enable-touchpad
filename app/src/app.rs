@@ -10,6 +10,7 @@ use enable_touchpad_backend::config::{
 use enable_touchpad_backend::keys::SUPPORTED_CODES;
 use enable_touchpad_backend::{Backend, BackendStatus};
 use serde::{Deserialize, Serialize};
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -36,6 +37,8 @@ const TRAY_ICON_OFF_PNG: &[u8] = include_bytes!("../../assets/icon_off_32.png");
 const TRAY_ICON_LAYER_PNG: &[u8] = include_bytes!("../../assets/icon_layer_32.png");
 /// How often the tray polls for layer or watchdog changes.
 const STATUS_POLL_INTERVAL: Duration = Duration::from_millis(100);
+/// Maximum log tail included in a copied diagnostics report.
+const DIAGNOSTIC_LOG_TAIL_BYTES: u64 = 64 * 1024;
 /// Resolved interface language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -127,6 +130,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             editor_state,
             save_settings,
             clear_backend_error,
+            copy_diagnostics,
             quit_app
         ])
         .on_window_event(on_window_event)
@@ -137,6 +141,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
 fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let system_language = UiLanguage::from_locale(sys_locale::get_locale().as_deref());
+    log::info!("app setup: system_language={system_language:?}");
     let log_path =
         enable_touchpad_backend::logging::log_path().map(|path| path.display().to_string());
     let (backend, startup_error) = match Backend::start() {
@@ -464,6 +469,16 @@ async fn clear_backend_error(app: AppHandle) {
 }
 
 #[tauri::command]
+async fn copy_diagnostics(app: AppHandle) -> Result<(), String> {
+    let report = app.state::<AppState>().diagnostics_report();
+    let mut clipboard =
+        arboard::Clipboard::new().map_err(|error| format!("clipboard unavailable: {error}"))?;
+    clipboard
+        .set_text(report)
+        .map_err(|error| format!("could not copy diagnostics: {error}"))
+}
+
+#[tauri::command]
 async fn quit_app(app: AppHandle) {
     begin_quit(&app);
 }
@@ -570,6 +585,65 @@ impl AppState {
         })
     }
 
+    fn diagnostics_report(&self) -> String {
+        let signal = self.current_signal();
+        let mut report = String::new();
+        report.push_str("enable-touchpad diagnostics\n");
+        let _ = writeln!(report, "version: {}", env!("CARGO_PKG_VERSION"));
+        let _ = writeln!(
+            report,
+            "profile: {}",
+            if cfg!(debug_assertions) {
+                "debug"
+            } else {
+                "release"
+            }
+        );
+        let _ = writeln!(
+            report,
+            "system_language: {}",
+            language_tag(self.system_language)
+        );
+        let _ = writeln!(report, "feature_enabled: {}", signal.feature_enabled);
+        let _ = writeln!(report, "touchpad_available: {}", signal.touchpad_available);
+        let _ = writeln!(report, "layer_active: {}", signal.layer_active);
+        let _ = writeln!(
+            report,
+            "startup_error: {}",
+            self.startup_error.as_deref().unwrap_or("none")
+        );
+        let _ = writeln!(
+            report,
+            "last_error: {}",
+            self.last_error().unwrap_or_else(|| "none".to_owned())
+        );
+        let _ = writeln!(
+            report,
+            "log_path: {}",
+            self.log_path.as_deref().unwrap_or("unavailable")
+        );
+        if let Some(backend) = &self.backend {
+            let settings = backend.settings();
+            let _ = writeln!(
+                report,
+                "settings: hold_delay_ms={} left_click_key={} middle_click_key={} right_click_key={} language={}",
+                settings.hold_delay_ms,
+                settings.left_click_key,
+                settings.middle_click_key,
+                settings.right_click_key,
+                preference_tag(settings.language)
+            );
+        } else {
+            report.push_str("settings: unavailable\n");
+        }
+        report.push_str("\n--- recent log ---\n");
+        match enable_touchpad_backend::logging::recent_log_text(DIAGNOSTIC_LOG_TAIL_BYTES) {
+            Some(log) if !log.is_empty() => report.push_str(&log),
+            _ => report.push_str("(no log entries available)\n"),
+        }
+        report
+    }
+
     fn backend_error(&self) -> String {
         let log_line = self.log_path.as_deref().map_or_else(
             || "The log file path is unavailable.".to_owned(),
@@ -579,6 +653,21 @@ impl AppState {
             Some(error) => format!("The backend could not start: {error}\n\n{log_line}"),
             None => format!("The backend is not running.\n\n{log_line}"),
         }
+    }
+}
+
+fn language_tag(language: UiLanguage) -> &'static str {
+    match language {
+        UiLanguage::Zh => "zh",
+        UiLanguage::En => "en",
+    }
+}
+
+fn preference_tag(preference: LanguagePreference) -> &'static str {
+    match preference {
+        LanguagePreference::Auto => "auto",
+        LanguagePreference::Zh => "zh",
+        LanguagePreference::En => "en",
     }
 }
 
@@ -674,9 +763,10 @@ struct EditorStateDto {
 #[cfg(test)]
 mod tests {
     use super::{
-        BackendSignal, BackendStatus, LanguagePreference, StatusDto, UiLanguage, native_text,
-        tooltip,
+        AppState, BackendSignal, BackendStatus, LanguagePreference, StatusDto, UiLanguage,
+        native_text, tooltip,
     };
+    use std::sync::Mutex;
 
     fn signal(
         feature_enabled: bool,
@@ -762,5 +852,29 @@ mod tests {
         assert_eq!(UiLanguage::from_locale(None), UiLanguage::En);
         assert_eq!(native_text(UiLanguage::Zh).enable, "启用");
         assert_eq!(native_text(UiLanguage::Zh).settings, "设置…");
+    }
+
+    #[test]
+    fn diagnostics_report_includes_state_and_a_log_section() {
+        let state = AppState {
+            backend: None,
+            startup_error: Some("boom".to_owned()),
+            last_error: Mutex::new(Some("last failure".to_owned())),
+            tray: Mutex::new(None),
+            log_path: Some(r"C:\logs\enable-touchpad.log".to_owned()),
+            system_language: UiLanguage::En,
+            exiting: std::sync::atomic::AtomicBool::new(false),
+            toggling: std::sync::atomic::AtomicBool::new(false),
+            published: Mutex::new(None),
+        };
+        let report = state.diagnostics_report();
+        assert!(report.contains("startup_error: boom"), "{report}");
+        assert!(report.contains("last_error: last failure"), "{report}");
+        assert!(
+            report.contains(r"log_path: C:\logs\enable-touchpad.log"),
+            "{report}"
+        );
+        assert!(report.contains("settings: unavailable"), "{report}");
+        assert!(report.contains("--- recent log ---"), "{report}");
     }
 }

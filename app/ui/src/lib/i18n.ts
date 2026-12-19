@@ -37,6 +37,8 @@ export interface Messages {
     saving: string;
     saveChanges: string;
     revert: string;
+    copyDiagnostics: string;
+    diagnosticsCopied: string;
     unexpectedError: string;
     statusEnabled: string;
     statusPaused: string;
@@ -137,6 +139,8 @@ const EN: Messages = {
     saving: "Saving…",
     saveChanges: "Save changes",
     revert: "Revert",
+    copyDiagnostics: "Copy diagnostics",
+    diagnosticsCopied: "Diagnostics copied to the clipboard.",
     unexpectedError: "Unexpected error.",
     statusEnabled: "Active",
     statusPaused: "Paused",
@@ -235,6 +239,8 @@ const ZH: Messages = {
     saving: "正在保存…",
     saveChanges: "保存更改",
     revert: "还原",
+    copyDiagnostics: "复制诊断信息",
+    diagnosticsCopied: "诊断信息已复制到剪贴板。",
     unexpectedError: "发生未知错误。",
     statusEnabled: "已启用",
     statusPaused: "已暂停",

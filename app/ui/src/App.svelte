@@ -4,6 +4,7 @@
     import appIcon from "../../../assets/icon_32.png";
     import {
         clearBackendError,
+        copyDiagnostics as copyDiagnosticsRequest,
         loadEditorState,
         quitApp,
         saveSettings as saveSettingsRequest,
@@ -54,6 +55,7 @@
     let message = $state<FormMessage | null>(null);
     let saving = $state(false);
     let systemLanguage = $state<UiLanguage>(detectBrowserLanguage());
+    let diagnosticsNote = $state<string | null>(null);
 
     const limits = $derived(
         editor?.limits ?? { minHoldDelayMs: 50, maxHoldDelayMs: 1000 },
@@ -164,6 +166,7 @@
         capturing = null;
         captureError = null;
         message = null;
+        diagnosticsNote = null;
     }
 
     function handleBackendSignal(signal: BackendSignal): void {
@@ -296,6 +299,18 @@
         });
     }
 
+    async function copyDiagnostics(): Promise<void> {
+        try {
+            await copyDiagnosticsRequest();
+            message = { kind: "success", text: t.diagnosticsCopied };
+            diagnosticsNote = t.diagnosticsCopied;
+        } catch (error) {
+            const text = errorText(error);
+            message = { kind: "error", text };
+            diagnosticsNote = text;
+        }
+    }
+
     function clampPercent(value: number): number {
         return Math.min(100, Math.max(0, value));
     }
@@ -346,6 +361,15 @@
             <pre class="fatal-detail">{fatal}</pre>
             <div class="fatal-actions">
                 <button
+                    class="button button-ghost"
+                    type="button"
+                    onclick={() => {
+                        void copyDiagnostics();
+                    }}
+                >
+                    {t.copyDiagnostics}
+                </button>
+                <button
                     class="button button-primary"
                     type="button"
                     onclick={() => {
@@ -355,7 +379,7 @@
                     {t.quit}
                 </button>
             </div>
-            <p class="footer-note">{t.fatalFooter}</p>
+            <p class="footer-note">{diagnosticsNote ?? t.fatalFooter}</p>
         </div>
     </div>
 {:else if saved !== null}
@@ -394,14 +418,38 @@
                     </div>
                 </div>
             </div>
-            <span
-                class={`status status-${statusKind}`}
-                role="status"
-                aria-live="polite"
-            >
-                <span class="status-dot" aria-hidden="true"></span>
-                {statusText}
-            </span>
+            <div class="masthead-side">
+                <span
+                    class={`status status-${statusKind}`}
+                    role="status"
+                    aria-live="polite"
+                >
+                    <span class="status-dot" aria-hidden="true"></span>
+                    {statusText}
+                </span>
+                <button
+                    class="diagnostics-button"
+                    type="button"
+                    aria-label={t.copyDiagnostics}
+                    title={t.copyDiagnostics}
+                    onclick={() => {
+                        void copyDiagnostics();
+                    }}
+                >
+                    <svg
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.5"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
+                    >
+                        <rect x="5" y="5" width="8" height="9" rx="1.5"></rect>
+                        <path d="M3 11V3.5A1.5 1.5 0 0 1 4.5 2H11"></path>
+                    </svg>
+                </button>
+            </div>
         </header>
 
         {#if backendError !== null}

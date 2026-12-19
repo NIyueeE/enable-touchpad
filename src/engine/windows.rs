@@ -4,9 +4,10 @@
 //! starts the kanata stack on a dedicated thread and supervises the layer
 //! through the loopback control channel. The supervisor polls the current
 //! layer in addition to consuming change notifications, so a lost notification
-//! cannot leave the touchpad on. It also checks the physical `CapsLock` state:
-//! a mouse layer that outlives the key is reported off immediately and a
-//! virtual-key repair releases the stuck layer.
+//! cannot leave the touchpad on. It also consumes event-driven `CapsLock`
+//! observations from the exit-guard hook: an observed release reports off
+//! immediately, and a mouse layer that outlives the key gets a virtual-key
+//! repair. Hardware state is logged only as a diagnostic comparison.
 //!
 //! A secondary low-level hook blocks kanata's hard-coded emergency-exit chord.
 //! It is installed after kanata's hook; the startup ordering delay is the only
@@ -21,6 +22,7 @@ use crate::config::AppConfig;
 use crate::engine::LayerEvent;
 use crate::error::BackendError;
 use crate::{generator, paths};
+use etp_ffi::exit_guard::CapsLockObservation;
 use kanata_state_machine::kanata::OsCode;
 use kanata_state_machine::oskbd::{KeyEvent, KeyValue};
 use kanata_state_machine::{Kanata, SocketAddrWrapper, TcpServer, ValidatedArgs};
@@ -38,7 +40,7 @@ const LAYER_MONITOR_RETRY: Duration = Duration::from_millis(200);
 /// How often the supervisor asks kanata for the current layer.
 const LAYER_QUERY_INTERVAL: Duration = Duration::from_millis(50);
 /// Bound on one read from the layer connection, so the supervisor keeps
-/// checking physical state even while no notifications arrive.
+/// polling layer and `CapsLock` state even while no notifications arrive.
 const LAYER_READ_TIMEOUT: Duration = Duration::from_millis(20);
 /// Bound on one write to the layer connection.
 const LAYER_WRITE_TIMEOUT: Duration = Duration::from_millis(500);
@@ -71,8 +73,9 @@ const RELOAD_WAIT_MS: u64 = 3_000;
 /// Let kanata install its low-level hook before the exit guard is installed,
 /// so the guard is called first and can block the emergency-exit chord.
 /// kanata does not expose hook readiness, so this is a startup ordering
-/// window rather than a synchronization primitive.
-const HOOK_ORDER_DELAY: Duration = Duration::from_millis(200);
+/// window rather than a synchronization primitive. The layer supervisor starts
+/// immediately; only the exit guard waits for this window.
+const HOOK_ORDER_DELAY: Duration = Duration::from_millis(500);
 
 /// State needed to turn a reported mouse layer into an effective touchpad
 /// state and to repair a layer that outlived `CapsLock`.
@@ -86,25 +89,44 @@ struct LayerSupervisor {
     stuck_since_ms: Option<u64>,
     /// Time of the most recent forced-release request.
     last_repair_ms: Option<u64>,
+    /// Latest event-driven physical `CapsLock` observation.
+    capslock: CapsLockObservation,
 }
 
 impl LayerSupervisor {
     /// Record the layer name reported by kanata.
-    fn set_layer_mouse(&mut self, active: bool) {
+    fn set_layer_mouse(&mut self, active: bool) -> bool {
+        let changed = self.layer_mouse != active;
         self.layer_mouse = active;
         if !active {
             self.stuck_since_ms = None;
         }
+        changed
+    }
+
+    /// Record the event-driven physical `CapsLock` state from the hook.
+    fn observe_capslock(&mut self, observation: CapsLockObservation) -> bool {
+        let changed = observation != self.capslock;
+        self.capslock = observation;
+        if !observation.seen || !observation.down {
+            self.stuck_since_ms = None;
+        }
+        changed
+    }
+
+    /// Whether the hook observed `CapsLock` being released.
+    fn capslock_released(&self) -> bool {
+        self.capslock.seen && !self.capslock.down
     }
 
     /// Return the new effective state when it changed.
     ///
-    /// A mouse layer is only effective while the feature is enabled and the
-    /// physical `CapsLock` key is still down. This is the invariant the product
-    /// promises: a release must always turn the touchpad off, even if kanata
-    /// missed the release or its notification.
-    fn update_published(&mut self, enabled: bool, capslock_down: bool) -> Option<bool> {
-        let next = enabled && self.layer_mouse && capslock_down;
+    /// A mouse layer is effective while the feature is enabled, unless the
+    /// exit-guard hook has positively observed `CapsLock` being released. Before
+    /// the hook has seen any `CapsLock` event, or if hook ordering prevents it
+    /// from seeing mapped keys, the kanata layer still drives the touchpad.
+    fn update_published(&mut self, enabled: bool) -> Option<bool> {
+        let next = enabled && self.layer_mouse && !self.capslock_released();
         if next == self.published {
             return None;
         }
@@ -113,8 +135,8 @@ impl LayerSupervisor {
     }
 
     /// Whether to send the virtual release-layer action now.
-    fn should_repair(&mut self, enabled: bool, capslock_down: bool, elapsed_ms: u64) -> bool {
-        if !enabled || !self.layer_mouse || capslock_down {
+    fn should_repair(&mut self, enabled: bool, elapsed_ms: u64) -> bool {
+        if !enabled || !self.layer_mouse || !self.capslock_released() {
             self.stuck_since_ms = None;
             return false;
         }
@@ -232,20 +254,30 @@ pub fn start_engine(
     };
 
     // Kanata's event loop installs its keyboard hook just after reporting
-    // readiness. Give it a moment so our later hook is installed after
-    // kanata's (LL hooks run newest-first) and sees the exit chord first.
-    std::thread::sleep(HOOK_ORDER_DELAY);
-    let exit_guard_ready = match etp_ffi::exit_guard::install() {
-        Ok(()) => true,
-        Err(error) => {
-            log::error!("keyboard exit guard unavailable: {error}");
-            false
-        }
-    };
+    // readiness. Start supervising immediately so touchpad control works
+    // during startup; install the exit guard after a delay so it is younger
+    // than kanata's hook (LL hooks run newest-first).
     let supervisor_enabled = Arc::clone(&enabled);
     std::thread::spawn(move || {
-        layer_supervisor_loop(port, &layer_events, &supervisor_enabled, exit_guard_ready);
+        layer_supervisor_loop(port, &layer_events, &supervisor_enabled);
     });
+    if let Err(error) = std::thread::Builder::new()
+        .name("exit-guard-install".to_owned())
+        .spawn(|| {
+            std::thread::sleep(HOOK_ORDER_DELAY);
+            loop {
+                match etp_ffi::exit_guard::install() {
+                    Ok(()) => return,
+                    Err(error) => {
+                        log::error!("keyboard exit guard unavailable: {error}; retrying");
+                    }
+                }
+                std::thread::sleep(EXIT_GUARD_RETRY);
+            }
+        })
+    {
+        log::error!("could not start the exit guard installer: {error}");
+    }
     Ok(Engine {
         port,
         wakeup,
@@ -316,22 +348,9 @@ fn run(
 /// notifications, answers periodic current-layer queries and carries the
 /// forced-release command. The query is the authoritative fallback when a
 /// notification is lost; physical `CapsLock` state gates what the watchdog sees.
-fn layer_supervisor_loop(
-    port: u16,
-    layer_events: &Sender<LayerEvent>,
-    enabled: &AtomicBool,
-    mut exit_guard_ready: bool,
-) {
+fn layer_supervisor_loop(port: u16, layer_events: &Sender<LayerEvent>, enabled: &AtomicBool) {
     let mut supervisor = LayerSupervisor::default();
-    let mut next_guard_attempt = Instant::now() + EXIT_GUARD_RETRY;
     loop {
-        if !exit_guard_ready && Instant::now() >= next_guard_attempt {
-            if etp_ffi::exit_guard::install().is_ok() {
-                exit_guard_ready = true;
-                log::info!("keyboard exit guard installed after retry");
-            }
-            next_guard_attempt = Instant::now() + EXIT_GUARD_RETRY;
-        }
         let address = SocketAddr::from(([127, 0, 0, 1], port));
         let Ok(stream) = TcpStream::connect_timeout(&address, LAYER_CONNECT_TIMEOUT) else {
             // Kanata is not up (yet); quiet retry while keeping the last
@@ -358,7 +377,7 @@ fn layer_supervisor_loop(
                 log::warn!("layer supervisor sink closed; exiting");
                 return;
             }
-            log::info!("mouse layer active={active}");
+            log::info!("effective mouse layer active={active}");
         }
         std::thread::sleep(LAYER_MONITOR_RETRY);
     }
@@ -384,15 +403,33 @@ fn supervise_layer_connection(
         let now = Instant::now();
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let enabled_now = enabled.load(Ordering::Acquire);
-        let capslock_down = etp_ffi::exit_guard::capslock_is_down();
-        if let Some(active) = supervisor.update_published(enabled_now, capslock_down) {
+        let observation = etp_ffi::exit_guard::capslock_observation();
+        if supervisor.observe_capslock(observation) {
+            let hardware_down = etp_ffi::exit_guard::capslock_hardware_is_down();
+            log::info!(
+                "physical CapsLock down={} seen={} transitions={} (hardware_down={hardware_down})",
+                observation.down,
+                observation.seen,
+                observation.transitions
+            );
+            if observation.seen && observation.down != hardware_down {
+                log::warn!(
+                    "CapsLock hook and hardware states disagree: hook_down={} hardware_down={hardware_down}",
+                    observation.down
+                );
+            }
+        }
+        if let Some(active) = supervisor.update_published(enabled_now) {
             if layer_events.send(active).is_err() {
                 return Ok(ConnectionEnd::SinkClosed);
             }
-            log::info!("mouse layer active={active}");
+            log::info!("effective mouse layer active={active}");
         }
-        if supervisor.should_repair(enabled_now, capslock_down, elapsed_ms) {
-            log::warn!("mouse layer is still active after CapsLock release; forcing layer release");
+        if supervisor.should_repair(enabled_now, elapsed_ms) {
+            let hardware_down = etp_ffi::exit_guard::capslock_hardware_is_down();
+            log::warn!(
+                "mouse layer is still active after CapsLock release; forcing layer release (hardware_down={hardware_down})"
+            );
             writer.write_all(REPAIR_MOUSE_LAYER)?;
         }
         if last_query.is_none_or(|at| now.duration_since(at) >= LAYER_QUERY_INTERVAL) {
@@ -404,11 +441,23 @@ fn supervise_layer_connection(
             Ok(0) => return Ok(ConnectionEnd::Reconnect),
             Ok(read) => {
                 buffer.extend_from_slice(&chunk[..read]);
+                let previous_layer = supervisor.layer_mouse;
                 if !drain_layer_lines(&mut buffer, supervisor) {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::InvalidData,
                         "kanata layer message exceeded the line limit",
                     ));
+                }
+                if supervisor.layer_mouse != previous_layer {
+                    let observation = etp_ffi::exit_guard::capslock_observation();
+                    log::info!(
+                        "kanata layer mouse={} (enabled={}, hook_capslock_seen={}, hook_capslock_down={}, hardware_capslock_down={})",
+                        supervisor.layer_mouse,
+                        enabled.load(Ordering::Acquire),
+                        observation.seen,
+                        observation.down,
+                        etp_ffi::exit_guard::capslock_hardware_is_down()
+                    );
                 }
             }
             Err(error)
@@ -586,6 +635,15 @@ fn parse_reload_reply(line: &str) -> Result<ReloadReply, BackendError> {
 #[cfg(test)]
 mod tests {
     use super::{LayerSupervisor, ReloadReply, parse_layer_reply, parse_reload_reply};
+    use etp_ffi::exit_guard::CapsLockObservation;
+
+    fn capslock(down: bool, transitions: u64) -> CapsLockObservation {
+        CapsLockObservation {
+            seen: true,
+            down,
+            transitions,
+        }
+    }
 
     #[test]
     fn layer_notifications_and_queries_are_parsed() {
@@ -633,46 +691,64 @@ mod tests {
     }
 
     #[test]
-    fn supervisor_turns_touchpad_off_as_soon_as_capslock_is_up() {
+    fn supervisor_reports_the_layer_before_any_capslock_observation() {
+        let mut supervisor = LayerSupervisor::default();
+        assert!(supervisor.set_layer_mouse(true));
+        assert_eq!(supervisor.update_published(true), Some(true));
+        assert_eq!(supervisor.update_published(true), None);
+        assert_eq!(supervisor.update_published(false), Some(false));
+        assert!(!supervisor.should_repair(true, 1_000));
+    }
+
+    #[test]
+    fn supervisor_turns_touchpad_off_when_the_hook_sees_capslock_release() {
         let mut supervisor = LayerSupervisor::default();
         supervisor.set_layer_mouse(true);
-        assert_eq!(supervisor.update_published(true, true), Some(true));
-        assert_eq!(supervisor.update_published(true, false), Some(false));
-        assert_eq!(supervisor.update_published(true, false), None);
-        assert_eq!(supervisor.update_published(false, true), None);
-        supervisor.set_layer_mouse(true);
-        assert_eq!(supervisor.update_published(false, true), None);
+        assert!(supervisor.observe_capslock(capslock(true, 1)));
+        assert!(!supervisor.observe_capslock(capslock(true, 1)));
+        assert_eq!(supervisor.update_published(true), Some(true));
+        assert!(supervisor.observe_capslock(capslock(false, 2)));
+        assert_eq!(supervisor.update_published(true), Some(false));
+        assert_eq!(supervisor.update_published(true), None);
+        assert_eq!(supervisor.update_published(false), None);
     }
 
     #[test]
     fn supervisor_repairs_a_stuck_mouse_layer_with_a_rate_limit() {
         let mut supervisor = LayerSupervisor::default();
         supervisor.set_layer_mouse(true);
-        assert_eq!(supervisor.update_published(true, false), None);
-        assert!(!supervisor.should_repair(true, false, 100));
-        assert!(!supervisor.should_repair(true, false, 249));
-        assert!(supervisor.should_repair(true, false, 250));
-        assert!(!supervisor.should_repair(true, false, 500));
-        assert!(supervisor.should_repair(true, false, 750));
+        supervisor.observe_capslock(capslock(true, 1));
+        assert_eq!(supervisor.update_published(true), Some(true));
+        supervisor.observe_capslock(capslock(false, 2));
+        assert_eq!(supervisor.update_published(true), Some(false));
+        assert!(!supervisor.should_repair(true, 100));
+        assert!(!supervisor.should_repair(true, 249));
+        assert!(supervisor.should_repair(true, 250));
+        assert!(!supervisor.should_repair(true, 500));
+        assert!(supervisor.should_repair(true, 750));
     }
 
     #[test]
     fn supervisor_rearms_repair_after_capslock_is_used_again() {
         let mut supervisor = LayerSupervisor::default();
         supervisor.set_layer_mouse(true);
-        assert!(!supervisor.should_repair(true, false, 100));
-        assert!(!supervisor.should_repair(true, true, 200));
-        assert!(!supervisor.should_repair(true, false, 300));
-        assert!(!supervisor.should_repair(true, false, 449));
-        assert!(supervisor.should_repair(true, false, 450));
-        assert!(!supervisor.should_repair(false, false, 1_000));
+        supervisor.observe_capslock(capslock(false, 1));
+        assert!(!supervisor.should_repair(true, 100));
+        supervisor.observe_capslock(capslock(true, 2));
+        assert!(!supervisor.should_repair(true, 200));
+        supervisor.observe_capslock(capslock(false, 3));
+        assert!(!supervisor.should_repair(true, 300));
+        assert!(!supervisor.should_repair(true, 449));
+        assert!(supervisor.should_repair(true, 450));
+        assert!(!supervisor.should_repair(false, 1_000));
     }
 
     #[test]
     fn supervisor_disconnect_fails_safe() {
         let mut supervisor = LayerSupervisor::default();
         supervisor.set_layer_mouse(true);
-        assert_eq!(supervisor.update_published(true, true), Some(true));
+        supervisor.observe_capslock(capslock(true, 1));
+        assert_eq!(supervisor.update_published(true), Some(true));
         assert_eq!(supervisor.disconnected(), Some(false));
         assert_eq!(supervisor.disconnected(), None);
     }

@@ -11,6 +11,7 @@ publish = false
 workspace = true
 
 [target."cfg(windows)".dependencies]
+arboard = "3.6.1"
 enable-touchpad-backend = { version = "0.1.0", path = ".." }
 etp-ffi = { version = "0.1.0", path = "../etp-ffi" }
 log = "0.4"

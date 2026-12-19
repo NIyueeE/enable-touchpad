@@ -33,6 +33,15 @@ fn main() {
         return;
     }
     enable_touchpad_backend::logging::init();
+    log::info!(
+        "enable-touchpad {} starting ({})",
+        env!("CARGO_PKG_VERSION"),
+        if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        }
+    );
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         log::error!("panic: {info}");

@@ -42,6 +42,13 @@ export async function clearBackendError(): Promise<void> {
     await invoke("clear_backend_error");
 }
 
+export async function copyDiagnostics(): Promise<void> {
+    if (isPreview) {
+        return;
+    }
+    await invoke("copy_diagnostics");
+}
+
 export async function quitApp(): Promise<void> {
     if (isPreview) {
         return;
