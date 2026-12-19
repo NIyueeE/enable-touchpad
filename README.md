@@ -29,9 +29,10 @@ still toggles Caps Lock.
 - **Focused settings window** — Windows can stop delivering global
   low-level keyboard-hook events while a Chromium/WebView2 window is
   foreground. The settings page handles `CapsLock` and the configured click
-  keys while focused, driving the same layer and mouse-button output; a
-  completed hold restores the OS CapsLock toggle. Other windows use the global
-  hook path.
+  keys while focused, driving the same layer and mouse-button output. The
+  fallback restores the OS CapsLock toggle when the layer opens and hands an
+  active hold to the global hook path when focus moves away; other windows use
+  that path directly.
 - **Touchpad ownership** — the watchdog keeps the touchpad enabled while the
   layer is held and off otherwise. It reads the official Windows 11
   precision-touchpad state and only sends the documented Ctrl+Win+F24 toggle
@@ -118,9 +119,14 @@ defaults on first run:
 - Chromium/WebView2 can suppress global low-level keyboard hooks while the
   settings window is focused. The focused page provides a fallback for
   `CapsLock` and the configured click keys. Because that fallback cannot
-  intercept the OS CapsLock toggle before Windows applies it, a hold toggles
-  CapsLock back once when it ends. If focus leaves the settings window during
-  a fallback hold, that hold ends; use the normal global path again.
+  intercept the OS CapsLock toggle before Windows applies it, holding
+  `CapsLock` briefly toggles the OS state until the layer opens, when the
+  fallback toggles it back. If focus leaves the settings window during a hold,
+  the layer is handed to kanata's global hook path and ends when the hook sees
+  `CapsLock` released; that handoff cannot work while focus is on another
+  Chromium window, where Windows may still suppress the hook. A fallback click
+  that moves focus is sent as a short click because its synthesized buttons are
+  released during the handoff.
 - Linux and macOS artifacts are stubs produced for the shared release matrix.
 
 ## Quick start

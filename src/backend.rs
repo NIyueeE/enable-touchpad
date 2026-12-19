@@ -74,6 +74,7 @@ impl Backend {
             webview_input::FallbackConfig::from_config(&config),
             engine.webview_layer_flag(),
             engine.webview_release_flag(),
+            engine.webview_handoff_flag(),
         );
         log::info!(
             "backend started (feature_enabled={})",

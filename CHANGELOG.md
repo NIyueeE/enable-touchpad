@@ -144,10 +144,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which made the hold fail only while the settings window was focused. The
   focused page now forwards `CapsLock` and the configured click keys to a
   backend fallback that drives the same layer/watchdog state, synthesizes
-  mouse buttons directly, restores the CapsLock toggle after a completed
-  hold, and ends cleanly on focus loss or disabling. A stray `CapsLock`
-  release while focused also repairs a layer that started before focus moved
-  to the settings window.
+  mouse buttons directly, restores the CapsLock toggle as soon as the layer
+  opens, and hands an active hold to kanata's global hook path when focus moves
+  away, ending it on the physical CapsLock release observed by the exit guard.
+  Focus loss before the layer opens and disabling still cancel cleanly. A
+  stray `CapsLock` release while focused also repairs a layer that started
+  before focus moved to the settings window.
 - **Unsafe and waiver surface** — removed the secondary auto-repeat filter and
   release relay, eliminating their shared locks and held-bit state from the
   low-level hook path. Display-language detection now uses `sys-locale`

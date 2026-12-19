@@ -14,17 +14,17 @@
 | `src/logging.rs` | local RFC 3339 file logging, executable-directory fallback, log path and bounded tail reader for diagnostics |
 | `src/instance.rs` | single-instance guard backed by an OS file lock |
 | `src/engine/mod.rs` | engine boundary, compile-time platform selection and `LayerEvent` |
-| `src/engine/windows.rs` | embedded kanata, dynamic loopback control port, confirmed reloads, layer supervisor with hook-observed CapsLock release and stuck-layer repair |
+| `src/engine/windows.rs` | embedded kanata, dynamic loopback control port, confirmed reloads, layer supervisor with hook-observed CapsLock release, WebView2 focus handoff and stuck-layer repair |
 | `src/engine/unsupported.rs` | non-Windows engine placeholder |
 | `src/touchpad/mod.rs` | the only platform seam: `Touchpad` trait, `SyncOutcome`, compile-time `current()` |
 | `src/touchpad/windows.rs` | Windows 11 precision-touchpad query and Ctrl+Win+F24 chord control |
 | `src/touchpad/unsupported.rs` | non-Windows touchpad placeholder |
 | `src/watchdog.rs` | managed desired-state policy, settle guard, failure backoff and final off cleanup |
-| `src/webview_input.rs` | focused-WebView2 fallback state machine and worker: layer/click handling, CapsLock restore and synthetic mouse output while Chromium suppresses global hooks |
+| `src/webview_input.rs` | focused-WebView2 fallback state machine and worker: layer/click handling, CapsLock restore, focus-loss handoff and synthetic mouse output while Chromium suppresses global hooks |
 | `etp-ffi/` | Windows-only FFI leaf: touchpad state, chord and WebView2-fallback injection, exit-chord keyboard guard with CapsLock observation, and hidden-console guard |
 | `app/Cargo.toml` | product package `enable-touchpad`; Tauri dependencies are Windows-only |
 | `app/src/main.rs` | product entry point: version flag, Windows Tauri launch, non-Windows stub |
-| `app/src/app.rs` | localized tray menu/tooltips, settings window, single-instance callback, Tauri commands (including focused-WebView2 key forwarding and focus cancellation), backend state bridge and diagnostics clipboard report |
+| `app/src/app.rs` | localized tray menu/tooltips, settings window, single-instance callback, Tauri commands (including focused-WebView2 key forwarding and focus handoff), backend state bridge and diagnostics clipboard report |
 | `app/tauri.conf.json` | window, CSP, capability and bundle configuration |
 | `app/capabilities/settings.json` | least-privilege Tauri capability for backend status events |
 | `app/build.rs` | runs `tauri-build` only for a Windows target |

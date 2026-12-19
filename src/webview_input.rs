@@ -25,6 +25,10 @@ const CAPSLOCK_CODE: &str = "CapsLock";
 
 /// How long page events from an injected `CapsLock` restore toggle are ignored.
 const SYNTHETIC_CAPS_IGNORE: Duration = Duration::from_millis(150);
+/// How often the worker checks for a physical `CapsLock` release while the
+/// layer has been handed off to the global hook.
+#[cfg(windows)]
+const HANDOFF_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// Mouse buttons in the order of the state machine's pressed flags.
 const BUTTONS: [MouseButton; 3] = [MouseButton::Left, MouseButton::Middle, MouseButton::Right];
@@ -98,6 +102,11 @@ pub(crate) trait Output {
     fn release_mouse(&mut self, button: MouseButton);
     /// Toggle `CapsLock` once to undo the native toggle of a completed hold.
     fn tap_capslock(&mut self);
+    /// Switch kanata's default layer for a held fallback layer that outlived
+    /// the settings focus.
+    fn set_handoff(&mut self, active: bool);
+    /// Number of physical `CapsLock` key-up events observed by the hook.
+    fn capslock_keyup_count(&self) -> u64;
     /// Ask the layer supervisor to release a mouse layer when the page saw a
     /// `CapsLock` release without a local hold start.
     fn request_release(&mut self);
@@ -129,7 +138,11 @@ pub(crate) struct FallbackState {
     hold_deadline: Option<Instant>,
     layer_active: bool,
     pressed: [bool; 3],
-    ignore_caps_until: Option<Instant>,
+    ignore_caps_events: u8,
+    ignore_caps_deadline: Option<Instant>,
+    handoff: bool,
+    handoff_keyups: u64,
+    capslock_ups_at_press: u64,
 }
 
 impl FallbackState {
@@ -141,7 +154,11 @@ impl FallbackState {
             hold_deadline: None,
             layer_active: false,
             pressed: [false; 3],
-            ignore_caps_until: None,
+            ignore_caps_events: 0,
+            ignore_caps_deadline: None,
+            handoff: false,
+            handoff_keyups: 0,
+            capslock_ups_at_press: 0,
         }
     }
 
@@ -155,19 +172,14 @@ impl FallbackState {
     }
 
     /// Apply new persisted settings.
-    pub(crate) fn set_config(
-        &mut self,
-        config: FallbackConfig,
-        now: Instant,
-        output: &mut impl Output,
-    ) {
+    pub(crate) fn set_config(&mut self, config: FallbackConfig, output: &mut impl Output) {
         let bindings_changed = self.config.click_bindings_changed(&config);
         self.config = config;
         if bindings_changed {
             self.release_all(output);
         }
         if !self.config.feature_enabled {
-            self.cancel(now, output);
+            self.cancel(output);
         }
     }
 
@@ -184,15 +196,26 @@ impl FallbackState {
             return;
         }
         if code == CAPSLOCK_CODE {
-            if self.ignore_caps_until.is_some_and(|until| now < until) {
-                return;
+            if self.ignore_caps_events > 0 {
+                if self
+                    .ignore_caps_deadline
+                    .is_some_and(|deadline| now < deadline)
+                {
+                    self.ignore_caps_events -= 1;
+                    if self.ignore_caps_events == 0 {
+                        self.ignore_caps_deadline = None;
+                    }
+                    return;
+                }
+                self.ignore_caps_events = 0;
+                self.ignore_caps_deadline = None;
             }
-            self.ignore_caps_until = None;
             if down {
                 if repeat || self.caps_down {
                     return;
                 }
                 self.caps_down = true;
+                self.capslock_ups_at_press = output.capslock_keyup_count();
                 self.hold_deadline = Some(now + self.config.hold_delay);
                 log::info!(
                     "webview fallback CapsLock down; hold delay {} ms",
@@ -208,7 +231,7 @@ impl FallbackState {
                     }
                     return;
                 }
-                self.finish_capslock(now, output);
+                self.finish_capslock(output);
             }
             return;
         }
@@ -222,7 +245,7 @@ impl FallbackState {
                 return;
             }
             if !self.layer_active {
-                self.enter_layer(output, "click key while CapsLock is held");
+                self.enter_layer(now, output, "click key while CapsLock is held");
             }
             self.pressed[index] = true;
             output.press_mouse(button);
@@ -236,28 +259,34 @@ impl FallbackState {
 
     /// Advance deadlines; called when no command arrived before the timer.
     pub(crate) fn tick(&mut self, now: Instant, output: &mut impl Output) {
-        if self.ignore_caps_until.is_some_and(|until| now >= until) {
-            self.ignore_caps_until = None;
+        if self
+            .ignore_caps_deadline
+            .is_some_and(|deadline| now >= deadline)
+        {
+            self.ignore_caps_events = 0;
+            self.ignore_caps_deadline = None;
         }
         if self.caps_down
             && !self.layer_active
             && self.hold_deadline.is_some_and(|deadline| now >= deadline)
         {
-            self.enter_layer(output, "hold delay elapsed");
+            self.enter_layer(now, output, "hold delay elapsed");
         }
     }
 
-    /// End a fallback hold because focus left the settings window or the
-    /// feature was disabled.
-    pub(crate) fn cancel(&mut self, now: Instant, output: &mut impl Output) {
+    /// End a fallback hold because the feature was disabled or the app is
+    /// shutting down.
+    pub(crate) fn cancel(&mut self, output: &mut impl Output) {
         let had_layer = self.layer_active;
         self.release_all(output);
         if had_layer {
             self.layer_active = false;
-            output.set_layer(false);
-            if self.caps_down {
-                self.restore_capslock(now, output);
+            if self.handoff {
+                self.handoff = false;
+                self.handoff_keyups = 0;
+                output.set_handoff(false);
             }
+            output.set_layer(false);
             log::info!("webview fallback mouse layer active=false (cancelled)");
         }
         if self.caps_down {
@@ -265,41 +294,119 @@ impl FallbackState {
         }
         self.caps_down = false;
         self.hold_deadline = None;
+        self.ignore_caps_events = 0;
+        self.ignore_caps_deadline = None;
+        self.capslock_ups_at_press = 0;
     }
 
-    /// Finish a `CapsLock` press: a tap is left alone, a hold is undone.
-    fn finish_capslock(&mut self, now: Instant, output: &mut impl Output) {
+    /// Finish a `CapsLock` press: a tap is left alone, a hold ends the layer.
+    fn finish_capslock(&mut self, output: &mut impl Output) {
         if !self.caps_down {
             return;
         }
+        if self.handoff {
+            self.finish_handoff(output);
+            log::info!("webview fallback CapsLock up; mouse layer inactive");
+            return;
+        }
         self.caps_down = false;
+        self.capslock_ups_at_press = 0;
         self.hold_deadline = None;
         if self.layer_active {
             self.release_all(output);
             self.layer_active = false;
             output.set_layer(false);
-            self.restore_capslock(now, output);
             log::info!("webview fallback CapsLock up; mouse layer inactive");
         } else {
             log::info!("webview fallback CapsLock tap completed");
         }
     }
 
-    /// Undo the native `CapsLock` toggle made by a held key.
+    /// Undo the native `CapsLock` toggle made by a held key as soon as the
+    /// layer opens, and ignore the page echo of the injected toggle.
     fn restore_capslock(&mut self, now: Instant, output: &mut impl Output) {
+        self.ignore_caps_events = 2;
+        self.ignore_caps_deadline = Some(now + SYNTHETIC_CAPS_IGNORE);
         output.tap_capslock();
-        self.ignore_caps_until = Some(now + SYNTHETIC_CAPS_IGNORE);
         log::info!("webview fallback restored the CapsLock toggle");
     }
 
+    /// Whether a held fallback layer can hand off to the global hook path.
+    pub(crate) fn can_handoff(&self) -> bool {
+        self.caps_down && self.layer_active && !self.handoff
+    }
+
+    /// Whether the fallback is managing any key or layer state.
+    pub(crate) fn is_active(&self) -> bool {
+        self.caps_down || self.layer_active || self.handoff
+    }
+
+    /// Hand the still-held layer to kanata's global hook path after the
+    /// settings window loses focus.
+    pub(crate) fn start_handoff(&mut self, output: &mut impl Output) {
+        if !self.can_handoff() {
+            return;
+        }
+        self.release_all(output);
+        if output.capslock_keyup_count() != self.capslock_ups_at_press {
+            self.caps_down = false;
+            self.layer_active = false;
+            self.hold_deadline = None;
+            self.ignore_caps_events = 0;
+            self.ignore_caps_deadline = None;
+            self.capslock_ups_at_press = 0;
+            output.set_layer(false);
+            log::info!("webview fallback CapsLock release already observed; ending layer");
+            return;
+        }
+        self.handoff_keyups = self.capslock_ups_at_press;
+        self.handoff = true;
+        self.ignore_caps_events = 0;
+        self.ignore_caps_deadline = None;
+        output.set_handoff(true);
+        log::info!("webview fallback handed off the held layer to the global hook");
+    }
+
+    /// Whether the worker should poll for a physical `CapsLock` release.
+    pub(crate) fn handoff_active(&self) -> bool {
+        self.handoff
+    }
+
+    /// Hook key-up count captured when the handoff began.
+    #[cfg(windows)]
+    pub(crate) fn handoff_keyup_base(&self) -> u64 {
+        self.handoff_keyups
+    }
+
+    /// Finish a handoff after the hook observed the physical `CapsLock`
+    /// release.
+    pub(crate) fn finish_handoff(&mut self, output: &mut impl Output) {
+        if !self.handoff {
+            return;
+        }
+        self.release_all(output);
+        self.handoff = false;
+        self.handoff_keyups = 0;
+        self.caps_down = false;
+        self.layer_active = false;
+        self.capslock_ups_at_press = 0;
+        self.hold_deadline = None;
+        self.ignore_caps_events = 0;
+        self.ignore_caps_deadline = None;
+        output.set_handoff(false);
+        output.set_layer(false);
+        log::info!("webview fallback handoff ended; mouse layer inactive");
+    }
+
     /// Enter the fallback mouse layer and report it.
-    fn enter_layer(&mut self, output: &mut impl Output, reason: &str) {
+    fn enter_layer(&mut self, now: Instant, output: &mut impl Output, reason: &str) {
         self.hold_deadline = None;
         if self.layer_active {
             return;
         }
         self.layer_active = true;
         output.set_layer(true);
+        self.restore_capslock(now, output);
         log::info!("webview fallback mouse layer active=true ({reason})");
     }
 
@@ -407,18 +514,25 @@ fn run_worker<O: Output>(receiver: &Receiver<Command>, config: FallbackConfig, m
         let timeout = state
             .next_deadline()
             .map(|deadline| deadline.saturating_duration_since(now));
+        let timeout = if state.handoff_active() {
+            Some(timeout.map_or(HANDOFF_POLL_INTERVAL, |timeout| {
+                timeout.min(HANDOFF_POLL_INTERVAL)
+            }))
+        } else {
+            timeout
+        };
         let command = if let Some(timeout) = timeout {
             match receiver.recv_timeout(timeout) {
                 Ok(command) => Some(command),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => {
-                    state.cancel(Instant::now(), &mut output);
+                    state.cancel(&mut output);
                     return;
                 }
             }
         } else {
             let Ok(command) = receiver.recv() else {
-                state.cancel(Instant::now(), &mut output);
+                state.cancel(&mut output);
                 return;
             };
             Some(command)
@@ -429,19 +543,28 @@ fn run_worker<O: Output>(receiver: &Receiver<Command>, config: FallbackConfig, m
                 state.key(&code, down, repeat, now, &mut output);
             }
             Some(Command::FocusLost) => {
-                log::info!("webview fallback cancelled by settings focus loss");
-                state.cancel(now, &mut output);
+                if !state.handoff_active() {
+                    if state.can_handoff() {
+                        state.start_handoff(&mut output);
+                    } else if state.is_active() {
+                        log::info!("webview fallback cancelled by settings focus loss");
+                        state.cancel(&mut output);
+                    }
+                }
             }
             Some(Command::SetConfig(config)) => {
-                state.set_config(config, now, &mut output);
+                state.set_config(config, &mut output);
             }
             Some(Command::Shutdown) => {
-                state.cancel(now, &mut output);
+                state.cancel(&mut output);
                 return;
             }
             None => {
                 state.tick(now, &mut output);
             }
+        }
+        if state.handoff_active() && output.capslock_keyup_count() != state.handoff_keyup_base() {
+            state.finish_handoff(&mut output);
         }
     }
 }
@@ -451,6 +574,7 @@ fn run_worker<O: Output>(receiver: &Receiver<Command>, config: FallbackConfig, m
 struct WindowsOutput {
     layer: Arc<AtomicBool>,
     release_requested: Arc<AtomicBool>,
+    handoff: Arc<AtomicBool>,
 }
 
 #[cfg(windows)]
@@ -487,6 +611,14 @@ impl Output for WindowsOutput {
         }
     }
 
+    fn set_handoff(&mut self, active: bool) {
+        self.handoff.store(active, Ordering::Release);
+    }
+
+    fn capslock_keyup_count(&self) -> u64 {
+        etp_ffi::exit_guard::capslock_keyup_count()
+    }
+
     fn request_release(&mut self) {
         self.release_requested.store(true, Ordering::Release);
     }
@@ -498,12 +630,14 @@ pub(crate) fn spawn_windows(
     config: FallbackConfig,
     layer: Arc<AtomicBool>,
     release_requested: Arc<AtomicBool>,
+    handoff: Arc<AtomicBool>,
 ) -> FallbackHandle {
     FallbackHandle::spawn(
         config,
         WindowsOutput {
             layer,
             release_requested,
+            handoff,
         },
     )
 }
@@ -520,12 +654,14 @@ mod tests {
         Press(MouseButton),
         Release(MouseButton),
         CapsTap,
+        Handoff(bool),
         ReleaseRequest,
     }
 
     #[derive(Default)]
     struct RecordingOutput {
         actions: Vec<Action>,
+        keyups: u64,
     }
 
     impl Output for RecordingOutput {
@@ -543,6 +679,14 @@ mod tests {
 
         fn tap_capslock(&mut self) {
             self.actions.push(Action::CapsTap);
+        }
+
+        fn set_handoff(&mut self, active: bool) {
+            self.actions.push(Action::Handoff(active));
+        }
+
+        fn capslock_keyup_count(&self) -> u64 {
+            self.keyups
         }
 
         fn request_release(&mut self) {
@@ -594,7 +738,7 @@ mod tests {
     }
 
     #[test]
-    fn hold_enters_the_layer_and_restores_capslock_on_release() {
+    fn hold_enters_the_layer_and_restores_capslock_on_entry() {
         let base = Instant::now();
         let mut state = FallbackState::new(config(true));
         let mut output = RecordingOutput::default();
@@ -604,17 +748,17 @@ mod tests {
         assert_eq!(output.actions, []);
         state.tick(at(base, 200), &mut output);
         assert!(state.next_deadline().is_none());
-        assert_eq!(output.actions, [Action::Layer(true)]);
+        assert_eq!(output.actions, [Action::Layer(true), Action::CapsTap]);
+
+        state.key("CapsLock", true, false, at(base, 210), &mut output);
+        state.key("CapsLock", false, false, at(base, 220), &mut output);
+        assert_eq!(output.actions, [Action::Layer(true), Action::CapsTap]);
+
         state.key("CapsLock", false, false, at(base, 400), &mut output);
         assert_eq!(
             output.actions,
-            [Action::Layer(true), Action::Layer(false), Action::CapsTap]
+            [Action::Layer(true), Action::CapsTap, Action::Layer(false),]
         );
-
-        output.actions.clear();
-        state.key("CapsLock", true, false, at(base, 420), &mut output);
-        state.key("CapsLock", false, false, at(base, 430), &mut output);
-        assert!(output.actions.is_empty(), "synthetic undo tap is ignored");
     }
 
     #[test]
@@ -624,6 +768,8 @@ mod tests {
         let mut output = RecordingOutput::default();
         state.key("CapsLock", true, false, at(base, 0), &mut output);
         state.key("KeyQ", true, false, at(base, 50), &mut output);
+        state.key("CapsLock", true, false, at(base, 51), &mut output);
+        state.key("CapsLock", false, false, at(base, 52), &mut output);
         state.key("KeyQ", true, true, at(base, 60), &mut output);
         state.key("KeyQ", false, false, at(base, 70), &mut output);
         state.key("CapsLock", false, false, at(base, 90), &mut output);
@@ -631,35 +777,69 @@ mod tests {
             output.actions,
             [
                 Action::Layer(true),
+                Action::CapsTap,
                 Action::Press(MouseButton::Left),
                 Action::Release(MouseButton::Left),
                 Action::Layer(false),
-                Action::CapsTap,
             ]
         );
     }
 
     #[test]
-    fn focus_loss_releases_buttons_and_restores_capslock() {
+    fn focus_loss_hands_off_an_active_hold() {
         let base = Instant::now();
         let mut state = FallbackState::new(config(true));
         let mut output = RecordingOutput::default();
         state.key("CapsLock", true, false, at(base, 0), &mut output);
         state.tick(at(base, 200), &mut output);
+        state.key("CapsLock", true, false, at(base, 201), &mut output);
+        state.key("CapsLock", false, false, at(base, 202), &mut output);
         state.key("KeyW", true, false, at(base, 210), &mut output);
-        state.cancel(at(base, 300), &mut output);
+        assert!(state.can_handoff());
+        state.start_handoff(&mut output);
+        assert!(state.handoff_active());
         assert_eq!(
             output.actions,
             [
                 Action::Layer(true),
+                Action::CapsTap,
                 Action::Press(MouseButton::Middle),
                 Action::Release(MouseButton::Middle),
-                Action::Layer(false),
+                Action::Handoff(true),
+            ]
+        );
+        state.finish_handoff(&mut output);
+        assert_eq!(
+            output.actions,
+            [
+                Action::Layer(true),
                 Action::CapsTap,
+                Action::Press(MouseButton::Middle),
+                Action::Release(MouseButton::Middle),
+                Action::Handoff(true),
+                Action::Handoff(false),
+                Action::Layer(false),
             ]
         );
         state.tick(at(base, 500), &mut output);
-        assert_eq!(output.actions.len(), 5);
+        assert!(!state.handoff_active());
+    }
+
+    #[test]
+    fn handoff_ends_when_the_hook_already_saw_the_release() {
+        let base = Instant::now();
+        let mut state = FallbackState::new(config(true));
+        let mut output = RecordingOutput::default();
+        state.key("CapsLock", true, false, at(base, 0), &mut output);
+        state.tick(at(base, 200), &mut output);
+        output.keyups = 1;
+        state.start_handoff(&mut output);
+        assert!(!state.handoff_active());
+        assert!(!state.is_active());
+        assert_eq!(
+            output.actions,
+            [Action::Layer(true), Action::CapsTap, Action::Layer(false)]
+        );
     }
 
     #[test]
@@ -668,7 +848,9 @@ mod tests {
         let mut state = FallbackState::new(config(true));
         let mut output = RecordingOutput::default();
         state.key("CapsLock", true, false, at(base, 0), &mut output);
-        state.cancel(at(base, 100), &mut output);
+        assert!(state.is_active());
+        state.cancel(&mut output);
+        assert!(!state.is_active());
         state.tick(at(base, 300), &mut output);
         assert_eq!(output.actions, []);
     }
@@ -680,10 +862,10 @@ mod tests {
         let mut output = RecordingOutput::default();
         state.key("CapsLock", true, false, at(base, 0), &mut output);
         state.tick(at(base, 200), &mut output);
-        state.set_config(config(false), at(base, 250), &mut output);
+        state.set_config(config(false), &mut output);
         assert_eq!(
             output.actions,
-            [Action::Layer(true), Action::Layer(false), Action::CapsTap]
+            [Action::Layer(true), Action::CapsTap, Action::Layer(false)]
         );
         state.key("CapsLock", false, false, at(base, 260), &mut output);
         assert_eq!(output.actions.len(), 3);
@@ -711,11 +893,12 @@ mod tests {
         state.key("KeyQ", true, false, at(base, 210), &mut output);
         let mut next = config(true);
         next.left_click_key = "KeyA".to_owned();
-        state.set_config(next, at(base, 250), &mut output);
+        state.set_config(next, &mut output);
         assert_eq!(
             output.actions,
             [
                 Action::Layer(true),
+                Action::CapsTap,
                 Action::Press(MouseButton::Left),
                 Action::Release(MouseButton::Left),
             ]

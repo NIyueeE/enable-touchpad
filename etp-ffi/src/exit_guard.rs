@@ -45,6 +45,10 @@ static CAPSLOCK_SEEN: AtomicBool = AtomicBool::new(false);
 static CAPSLOCK_DOWN: AtomicBool = AtomicBool::new(false);
 /// Number of hook-observed `CapsLock` down/up transitions (auto-repeat excluded).
 static CAPSLOCK_TRANSITIONS: AtomicU64 = AtomicU64::new(0);
+/// Number of hook-observed physical `CapsLock` key-up events. Unlike the
+/// transition count, this advances even when the matching key-down was missed
+/// while a Chromium window held focus.
+static CAPSLOCK_KEYUPS: AtomicU64 = AtomicU64::new(0);
 
 /// Event-driven physical `CapsLock` state observed by the exit-guard hook.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -103,6 +107,16 @@ pub fn capslock_observation() -> CapsLockObservation {
     }
 }
 
+/// Count of physical `CapsLock` key-up events observed by the hook.
+///
+/// This is monotonic and also advances when the hook missed the preceding
+/// key-down, which lets the WebView2 fallback detect a release after focus
+/// moves away from Chromium.
+#[must_use]
+pub fn capslock_keyup_count() -> u64 {
+    CAPSLOCK_KEYUPS.load(Ordering::Acquire)
+}
+
 /// Whether physical `CapsLock` is currently held down according to Windows'
 /// asynchronous hardware state. Used for diagnostics only.
 ///
@@ -122,6 +136,9 @@ fn observe_capslock(vk: u32, down: bool) {
     CAPSLOCK_SEEN.store(true, Ordering::Release);
     if previous_down != down {
         let _ = CAPSLOCK_TRANSITIONS.fetch_add(1, Ordering::AcqRel);
+    }
+    if !down {
+        let _ = CAPSLOCK_KEYUPS.fetch_add(1, Ordering::AcqRel);
     }
 }
 
@@ -224,8 +241,9 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
 #[cfg(test)]
 mod tests {
     use super::{
-        CAPSLOCK_DOWN, CAPSLOCK_SEEN, CAPSLOCK_TRANSITIONS, VK_CAPITAL, VK_ESCAPE, VK_LCONTROL,
-        VK_SPACE, capslock_observation, completes_exit_chord, observe_capslock,
+        CAPSLOCK_DOWN, CAPSLOCK_KEYUPS, CAPSLOCK_SEEN, CAPSLOCK_TRANSITIONS, VK_CAPITAL, VK_ESCAPE,
+        VK_LCONTROL, VK_SPACE, capslock_keyup_count, capslock_observation, completes_exit_chord,
+        observe_capslock,
     };
     use std::sync::atomic::Ordering;
 
@@ -242,6 +260,7 @@ mod tests {
         CAPSLOCK_SEEN.store(false, Ordering::Relaxed);
         CAPSLOCK_DOWN.store(false, Ordering::Relaxed);
         CAPSLOCK_TRANSITIONS.store(0, Ordering::Relaxed);
+        CAPSLOCK_KEYUPS.store(0, Ordering::Relaxed);
         observe_capslock(0x41, true);
         assert!(!capslock_observation().seen);
         observe_capslock(u32::from(VK_CAPITAL), true);
@@ -256,6 +275,7 @@ mod tests {
         observe_capslock(u32::from(VK_CAPITAL), true);
         assert_eq!(capslock_observation().transitions, 1);
         observe_capslock(u32::from(VK_CAPITAL), false);
+        assert_eq!(capslock_keyup_count(), 1);
         assert_eq!(
             capslock_observation(),
             super::CapsLockObservation {

@@ -115,6 +115,7 @@
         let disposed = false;
         let unlisten: (() => void) | undefined;
         let capsHeld = false;
+        let ignoreNextCapsUp = false;
         let listening = false;
         const isDisposed = (): boolean => disposed;
 
@@ -137,16 +138,24 @@
         const handleFallbackKeyDown = (event: KeyboardEvent): void => {
             if (!status.featureEnabled || saved === null) {
                 capsHeld = false;
+                ignoreNextCapsUp = false;
                 return;
             }
             if (event.code === "CapsLock") {
                 if (!event.repeat) {
-                    capsHeld = true;
+                    if (capsHeld) {
+                        ignoreNextCapsUp = true;
+                    } else {
+                        capsHeld = true;
+                    }
                 }
                 forwardKey("CapsLock", true, event.repeat);
                 return;
             }
-            if (capsHeld && isSavedClickKey(event.code)) {
+            if (
+                (capsHeld || status.layerActive) &&
+                isSavedClickKey(event.code)
+            ) {
                 event.preventDefault();
                 event.stopPropagation();
                 if (!event.repeat) {
@@ -158,14 +167,22 @@
         const handleFallbackKeyUp = (event: KeyboardEvent): void => {
             if (!status.featureEnabled || saved === null) {
                 capsHeld = false;
+                ignoreNextCapsUp = false;
                 return;
             }
             if (event.code === "CapsLock") {
-                capsHeld = false;
+                if (ignoreNextCapsUp) {
+                    ignoreNextCapsUp = false;
+                } else {
+                    capsHeld = false;
+                }
                 forwardKey("CapsLock", false, false);
                 return;
             }
-            if (capsHeld && isSavedClickKey(event.code)) {
+            if (
+                (capsHeld || status.layerActive) &&
+                isSavedClickKey(event.code)
+            ) {
                 event.preventDefault();
                 event.stopPropagation();
                 forwardKey(event.code, false, false);
@@ -174,6 +191,7 @@
 
         const handleFallbackBlur = (): void => {
             capsHeld = false;
+            ignoreNextCapsUp = false;
         };
 
         const initialize = async (): Promise<void> => {

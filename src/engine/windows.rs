@@ -60,6 +60,11 @@ const REQUEST_CURRENT_LAYER: &[u8] = b"{\"RequestCurrentLayerName\":{}}\n";
 /// Ask the generated virtual key to release the mouse layer and mouse buttons.
 const REPAIR_MOUSE_LAYER: &[u8] =
     b"{\"ActOnFakeKey\":{\"name\":\"etp-release-layer\",\"action\":\"Tap\"}}\n";
+/// Switch kanata's default layer to mouse while the held fallback layer is
+/// handed off to the global hook path.
+const CHANGE_LAYER_MOUSE: &[u8] = b"{\"ChangeLayer\":{\"new\":\"mouse\"}}\n";
+/// Restore kanata's base default layer when a fallback handoff ends.
+const CHANGE_LAYER_BASE: &[u8] = b"{\"ChangeLayer\":{\"new\":\"base\"}}\n";
 /// How long the engine may take to initialise before startup fails.
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long to keep retrying the control connection after startup.
@@ -206,6 +211,9 @@ pub struct Engine {
     /// Set by the focused page when it saw a `CapsLock` release while the
     /// global hook was unavailable.
     webview_release_request: Arc<AtomicBool>,
+    /// Set by the fallback worker while a held layer is driven through
+    /// kanata's global hooks after the settings window lost focus.
+    webview_handoff: Arc<AtomicBool>,
 }
 
 impl Engine {
@@ -241,6 +249,12 @@ impl Engine {
     #[must_use]
     pub fn webview_release_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.webview_release_request)
+    }
+
+    /// Shared flag the fallback worker uses to hand a held layer to kanata.
+    #[must_use]
+    pub fn webview_handoff_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.webview_handoff)
     }
 }
 
@@ -298,6 +312,8 @@ pub fn start_engine(
     let supervisor_webview_layer = Arc::clone(&webview_layer);
     let webview_release_request = Arc::new(AtomicBool::new(false));
     let supervisor_webview_release = Arc::clone(&webview_release_request);
+    let webview_handoff = Arc::new(AtomicBool::new(false));
+    let supervisor_webview_handoff = Arc::clone(&webview_handoff);
     std::thread::spawn(move || {
         layer_supervisor_loop(
             port,
@@ -305,6 +321,7 @@ pub fn start_engine(
             &supervisor_enabled,
             &supervisor_webview_layer,
             &supervisor_webview_release,
+            &supervisor_webview_handoff,
         );
     });
     if let Err(error) = std::thread::Builder::new()
@@ -330,6 +347,7 @@ pub fn start_engine(
         enabled,
         webview_layer,
         webview_release_request,
+        webview_handoff,
     })
 }
 
@@ -402,6 +420,7 @@ fn layer_supervisor_loop(
     enabled: &AtomicBool,
     webview_layer: &AtomicBool,
     webview_release: &AtomicBool,
+    webview_handoff: &AtomicBool,
 ) {
     let mut supervisor = LayerSupervisor::default();
     loop {
@@ -423,6 +442,7 @@ fn layer_supervisor_loop(
             &mut supervisor,
             webview_layer,
             webview_release,
+            webview_handoff,
         ) {
             Ok(ConnectionEnd::SinkClosed) => {
                 log::warn!("layer supervisor sink closed; exiting");
@@ -452,6 +472,7 @@ fn supervise_layer_connection(
     supervisor: &mut LayerSupervisor,
     webview_layer: &AtomicBool,
     webview_release: &AtomicBool,
+    webview_handoff: &AtomicBool,
 ) -> std::io::Result<ConnectionEnd> {
     let started = Instant::now();
     let mut writer = stream.try_clone()?;
@@ -461,6 +482,7 @@ fn supervise_layer_connection(
     let mut buffer = Vec::with_capacity(4096);
     let mut chunk = [0_u8; 4096];
     let mut last_query: Option<Instant> = None;
+    let mut handoff_applied: Option<bool> = None;
 
     loop {
         let now = Instant::now();
@@ -475,6 +497,16 @@ fn supervise_layer_connection(
         if webview_release.swap(false, Ordering::AcqRel) {
             log::info!("webview reported CapsLock release; forcing layer release");
             writer.write_all(REPAIR_MOUSE_LAYER)?;
+        }
+        let handoff = webview_handoff.load(Ordering::Acquire);
+        if handoff_applied != Some(handoff) {
+            writer.write_all(if handoff {
+                CHANGE_LAYER_MOUSE
+            } else {
+                CHANGE_LAYER_BASE
+            })?;
+            handoff_applied = Some(handoff);
+            log::info!("webview fallback handoff layer mouse={handoff}");
         }
         let observation = etp_ffi::exit_guard::capslock_observation();
         if supervisor.observe_capslock(observation) {
