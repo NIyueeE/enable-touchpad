@@ -26,6 +26,12 @@ still toggles Caps Lock.
   clicks while the layer is held. Each physical press emits one mouse-button
   press through a virtual key, so Windows auto-repeat cannot turn a held
   click key into repeated button-down events and drags stay smooth.
+- **Focused settings window** — Windows can stop delivering global
+  low-level keyboard-hook events while a Chromium/WebView2 window is
+  foreground. The settings page handles `CapsLock` and the configured click
+  keys while focused, driving the same layer and mouse-button output; a
+  completed hold restores the OS CapsLock toggle. Other windows use the global
+  hook path.
 - **Touchpad ownership** — the watchdog keeps the touchpad enabled while the
   layer is held and off otherwise. It reads the official Windows 11
   precision-touchpad state and only sends the documented Ctrl+Win+F24 toggle
@@ -109,6 +115,12 @@ defaults on first run:
   disables or uninstalls a device.
 - The embedded input engine is kanata; the LGPL distribution obligation is
   still an open release item (see HANDOFF.md).
+- Chromium/WebView2 can suppress global low-level keyboard hooks while the
+  settings window is focused. The focused page provides a fallback for
+  `CapsLock` and the configured click keys. Because that fallback cannot
+  intercept the OS CapsLock toggle before Windows applies it, a hold toggles
+  CapsLock back once when it ends. If focus leaves the settings window during
+  a fallback hold, that hold ends; use the normal global path again.
 - Linux and macOS artifacts are stubs produced for the shared release matrix.
 
 ## Quick start

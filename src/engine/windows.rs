@@ -83,6 +83,9 @@ const HOOK_ORDER_DELAY: Duration = Duration::from_millis(500);
 struct LayerSupervisor {
     /// The last layer name reported by kanata.
     layer_mouse: bool,
+    /// The settings `WebView2` is driving the layer while Chromium suppresses
+    /// the global hooks.
+    webview_layer: bool,
     /// The last effective state sent to the watchdog.
     published: bool,
     /// Start of the current "mouse layer active while `CapsLock` is up" episode.
@@ -99,6 +102,16 @@ impl LayerSupervisor {
         let changed = self.layer_mouse != active;
         self.layer_mouse = active;
         if !active {
+            self.stuck_since_ms = None;
+        }
+        changed
+    }
+
+    /// Record the `WebView2` fallback's layer state. Returns whether it changed.
+    fn set_webview_layer(&mut self, active: bool) -> bool {
+        let changed = self.webview_layer != active;
+        self.webview_layer = active;
+        if changed {
             self.stuck_since_ms = None;
         }
         changed
@@ -124,9 +137,12 @@ impl LayerSupervisor {
     /// A mouse layer is effective while the feature is enabled, unless the
     /// exit-guard hook has positively observed `CapsLock` being released. Before
     /// the hook has seen any `CapsLock` event, or if hook ordering prevents it
-    /// from seeing mapped keys, the kanata layer still drives the touchpad.
+    /// from seeing mapped keys, the kanata layer still drives the touchpad. The
+    /// focused settings page drives the same layer while Chromium suppresses
+    /// the global hooks; its state bypasses the hook-release check.
     fn update_published(&mut self, enabled: bool) -> Option<bool> {
-        let next = enabled && self.layer_mouse && !self.capslock_released();
+        let next =
+            enabled && (self.webview_layer || (self.layer_mouse && !self.capslock_released()));
         if next == self.published {
             return None;
         }
@@ -136,7 +152,7 @@ impl LayerSupervisor {
 
     /// Whether to send the virtual release-layer action now.
     fn should_repair(&mut self, enabled: bool, elapsed_ms: u64) -> bool {
-        if !enabled || !self.layer_mouse || !self.capslock_released() {
+        if !enabled || self.webview_layer || !self.layer_mouse || !self.capslock_released() {
             self.stuck_since_ms = None;
             return false;
         }
@@ -185,6 +201,11 @@ pub struct Engine {
     wakeup: SyncSender<KeyEvent>,
     /// Whether the feature is currently enabled in the generated config.
     enabled: Arc<AtomicBool>,
+    /// Whether the focused settings `WebView2` is driving the mouse layer.
+    webview_layer: Arc<AtomicBool>,
+    /// Set by the focused page when it saw a `CapsLock` release while the
+    /// global hook was unavailable.
+    webview_release_request: Arc<AtomicBool>,
 }
 
 impl Engine {
@@ -205,6 +226,21 @@ impl Engine {
             config.feature_enabled
         );
         Ok(())
+    }
+
+    /// Shared flag the focused settings `WebView2` fallback uses to drive the
+    /// mouse layer while the global hooks are unavailable.
+    #[must_use]
+    pub fn webview_layer_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.webview_layer)
+    }
+
+    /// Shared flag the focused settings `WebView2` uses to request a
+    /// stuck-layer release after observing a `CapsLock` key-up without a
+    /// local hold start.
+    #[must_use]
+    pub fn webview_release_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.webview_release_request)
     }
 }
 
@@ -258,8 +294,18 @@ pub fn start_engine(
     // during startup; install the exit guard after a delay so it is younger
     // than kanata's hook (LL hooks run newest-first).
     let supervisor_enabled = Arc::clone(&enabled);
+    let webview_layer = Arc::new(AtomicBool::new(false));
+    let supervisor_webview_layer = Arc::clone(&webview_layer);
+    let webview_release_request = Arc::new(AtomicBool::new(false));
+    let supervisor_webview_release = Arc::clone(&webview_release_request);
     std::thread::spawn(move || {
-        layer_supervisor_loop(port, &layer_events, &supervisor_enabled);
+        layer_supervisor_loop(
+            port,
+            &layer_events,
+            &supervisor_enabled,
+            &supervisor_webview_layer,
+            &supervisor_webview_release,
+        );
     });
     if let Err(error) = std::thread::Builder::new()
         .name("exit-guard-install".to_owned())
@@ -282,6 +328,8 @@ pub fn start_engine(
         port,
         wakeup,
         enabled,
+        webview_layer,
+        webview_release_request,
     })
 }
 
@@ -348,7 +396,13 @@ fn run(
 /// notifications, answers periodic current-layer queries and carries the
 /// forced-release command. The query is the authoritative fallback when a
 /// notification is lost; physical `CapsLock` state gates what the watchdog sees.
-fn layer_supervisor_loop(port: u16, layer_events: &Sender<LayerEvent>, enabled: &AtomicBool) {
+fn layer_supervisor_loop(
+    port: u16,
+    layer_events: &Sender<LayerEvent>,
+    enabled: &AtomicBool,
+    webview_layer: &AtomicBool,
+    webview_release: &AtomicBool,
+) {
     let mut supervisor = LayerSupervisor::default();
     loop {
         let address = SocketAddr::from(([127, 0, 0, 1], port));
@@ -362,7 +416,14 @@ fn layer_supervisor_loop(port: u16, layer_events: &Sender<LayerEvent>, enabled: 
             log::debug!("could not disable Nagle on the layer control socket: {error}");
         }
         log::info!("layer supervisor connected");
-        match supervise_layer_connection(stream, layer_events, enabled, &mut supervisor) {
+        match supervise_layer_connection(
+            stream,
+            layer_events,
+            enabled,
+            &mut supervisor,
+            webview_layer,
+            webview_release,
+        ) {
             Ok(ConnectionEnd::SinkClosed) => {
                 log::warn!("layer supervisor sink closed; exiting");
                 return;
@@ -389,6 +450,8 @@ fn supervise_layer_connection(
     layer_events: &Sender<LayerEvent>,
     enabled: &AtomicBool,
     supervisor: &mut LayerSupervisor,
+    webview_layer: &AtomicBool,
+    webview_release: &AtomicBool,
 ) -> std::io::Result<ConnectionEnd> {
     let started = Instant::now();
     let mut writer = stream.try_clone()?;
@@ -403,6 +466,16 @@ fn supervise_layer_connection(
         let now = Instant::now();
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let enabled_now = enabled.load(Ordering::Acquire);
+        if supervisor.set_webview_layer(webview_layer.load(Ordering::Acquire)) {
+            log::info!(
+                "webview fallback mouse layer active={}",
+                supervisor.webview_layer
+            );
+        }
+        if webview_release.swap(false, Ordering::AcqRel) {
+            log::info!("webview reported CapsLock release; forcing layer release");
+            writer.write_all(REPAIR_MOUSE_LAYER)?;
+        }
         let observation = etp_ffi::exit_guard::capslock_observation();
         if supervisor.observe_capslock(observation) {
             let hardware_down = etp_ffi::exit_guard::capslock_hardware_is_down();
@@ -741,6 +814,17 @@ mod tests {
         assert!(!supervisor.should_repair(true, 449));
         assert!(supervisor.should_repair(true, 450));
         assert!(!supervisor.should_repair(false, 1_000));
+    }
+
+    #[test]
+    fn supervisor_webview_layer_bypasses_the_hook_release_gate() {
+        let mut supervisor = LayerSupervisor::default();
+        supervisor.observe_capslock(capslock(false, 1));
+        assert!(supervisor.set_webview_layer(true));
+        assert_eq!(supervisor.update_published(true), Some(true));
+        assert!(!supervisor.should_repair(true, 1_000));
+        assert!(supervisor.set_webview_layer(false));
+        assert_eq!(supervisor.update_published(true), Some(false));
     }
 
     #[test]

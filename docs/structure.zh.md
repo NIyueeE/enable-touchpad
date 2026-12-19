@@ -20,10 +20,11 @@
 | `src/touchpad/windows.rs` | Windows 11 精确式触摸板状态查询与 Ctrl+Win+F24 组合键控制 |
 | `src/touchpad/unsupported.rs` | 非 Windows 触摸板占位 |
 | `src/watchdog.rs` | 受管理的目标状态策略、settle 守卫、失败退避与最终关闭清理 |
-| `etp-ffi/` | 仅 Windows 的 FFI 叶子:触摸板状态、组合键注入、带 CapsLock 观察的退出组合键键盘拦截与隐藏控制台保护 |
+| `src/webview_input.rs` | 聚焦 WebView2 的回退状态机与工作线程:Chromium 压掉全局钩子时的层/点击键处理、CapsLock 恢复与鼠标输出注入 |
+| `etp-ffi/` | 仅 Windows 的 FFI 叶子:触摸板状态、组合键与 WebView2 回退注入、带 CapsLock 观察的退出组合键键盘拦截与隐藏控制台保护 |
 | `app/Cargo.toml` | 产品包 `enable-touchpad`;Tauri 依赖只在 Windows 存在 |
 | `app/src/main.rs` | 产品入口:版本参数、Windows Tauri 启动、非 Windows 占位 |
-| `app/src/app.rs` | 本地化托盘菜单/工具提示、设置窗口、单实例回调、Tauri 命令、后端状态桥接与诊断剪贴板报告 |
+| `app/src/app.rs` | 本地化托盘菜单/工具提示、设置窗口、单实例回调、Tauri 命令(含聚焦 WebView2 的按键转发与失焦取消)、后端状态桥接与诊断剪贴板报告 |
 | `app/tauri.conf.json` | 窗口、CSP、capability 与 bundle 配置 |
 | `app/capabilities/settings.json` | 设置窗口订阅后端状态事件的最小权限 capability |
 | `app/build.rs` | 仅 Windows 目标运行 `tauri-build` |

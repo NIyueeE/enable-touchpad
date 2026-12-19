@@ -81,9 +81,9 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   consumes kanata notifications and sends `RequestCurrentLayerName` every
   50 ms, so a lost notification cannot leave the layer state stale. It reads
   `CapsLock` down/up state observed by the exit-guard hook rather than
-  `GetAsyncKeyState`. The effective touchpad state is
-  `feature_enabled && kanata layer is mouse`, except once the hook has
-  positively observed a `CapsLock` release. Before any hook observation (or
+  `GetAsyncKeyState`. The effective touchpad state is `feature_enabled &&
+  (webview fallback layer || (kanata layer is mouse && the hook has not
+  positively observed a CapsLock release))`. Before any hook observation (or
   if hook ordering keeps it from seeing mapped keys), the kanata layer drives
   the touchpad, so a background hardware-query failure cannot block holds.
   If kanata still reports the mouse layer 150 ms after a hook-observed
@@ -91,6 +91,20 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   (retried every 500 ms) and logs the repair. A dropped connection reports
   off until a fresh query answers. Hardware state is logged only as a
   diagnostic comparison.
+- **Focused WebView2 fallback**: Windows can stop delivering `WH_KEYBOARD_LL`
+  callbacks while a Chromium/WebView2 window is foreground. The settings page
+  installs capture-phase key listeners in the native runtime and forwards
+  `CapsLock` and the configured click keys to the `webview_key` command. A
+  dedicated worker (`src/webview_input.rs`) runs the same delay/tap-hold state:
+  holding `CapsLock` (or pressing a click key while it is held) enters the
+  fallback layer, click keys press/release mouse buttons through
+  `etp-ffi::webview` `SendInput`, and releasing a completed hold sends one
+  synthetic `CapsLock` tap to restore the OS toggle; page events from that tap
+  are ignored for 150 ms. Focus loss, disabling, shutdown and binding changes
+  cancel the hold and release buttons; a stray `CapsLock` key-up without a
+  local hold sends a repair request to the supervisor. While the fallback
+  layer flag is set, the supervisor bypasses the hook-release gate and does
+  not run the stuck-layer repair. The fallback is disabled in the Vite preview.
 - **Exit guard**: the only low-level keyboard hook is a lock-free, allocation-free
   callback installed by a dedicated installer thread 500 ms after engine
   readiness (LL hooks run newest-first, so it runs before kanata's hook). It
@@ -130,9 +144,11 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   re-disable Enable. A startup backend failure still leaves a tray and shows
   the error window.
 - **Tauri commands**: `editor_state`, `save_settings`, `clear_backend_error`,
-  `copy_diagnostics`, `quit_app`. `copy_diagnostics` builds version, status,
-  settings, log path and the latest 64 KiB of the log, then puts it on the
-  clipboard via `arboard`; nothing is uploaded. Backend
+  `copy_diagnostics`, `webview_key`, `quit_app`. `webview_key` forwards
+  focused-page key events to the fallback; `WindowEvent::Focused(false)`
+  cancels it. `copy_diagnostics` builds version, status, settings, log path
+  and the latest 64 KiB of the log, then puts it on the clipboard via
+  `arboard`; nothing is uploaded. Backend
   status (including `layer_active`) is pushed to the window as the
   `backend-status` event; `editor_state` also returns `system_language` and
   `save_settings` refreshes native tray labels. Capability
@@ -149,7 +165,10 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   `App.svelte` resolves the draft language against `systemLanguage`, updates
   `<html lang>`, and previews language changes before Save. Named key labels
   (modifiers, Space, Page Up/Down, numpad, etc.) are localized in the same
-  catalogs; `Numpad0`–`Numpad9` now render as `Num 0` / `小键盘 0`.
+  catalogs; `Numpad0`–`Numpad9` now render as `Num 0` / `小键盘 0`. In the real
+  Tauri runtime `App.svelte` also registers capture-phase keydown/keyup/blur
+  listeners; while the page sees `CapsLock` held it swallows and forwards the
+  saved click keys, and the native bridge check keeps the Vite preview inert.
 - **Settings design**: a 76px centered hold-delay input with a baseline-aligned
   `ms` unit, ±10 ms stepper disabled at the 50/1000 ms bounds and a range gauge,
   three click bindings captured by pressing a key, Esc cancels, inline
@@ -196,7 +215,7 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   `assets/**` is no longer docs-only because the app uses assets at build and
   runtime.
 - **Verification this session**: `just verify` passed (Linux, 2026-12-19;
-  16 frontend tests, 32 backend tests plus the CLI smoke test, strict clippy and
+  16 frontend tests, 42 backend tests plus the CLI smoke test, strict clippy and
   frontend check/build); `just check` passed end to end (fast and heavy hooks);
   `just deps` passed (cargo audit/deny and pnpm audit clean; cargo deny reports
   duplicate-version warnings); `just build-release` passed (Linux stub),
@@ -205,6 +224,9 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   `cargo clippy --workspace --all-targets -- -D warnings` passed with
   `RUSTUP_HOME=/opt/rust/rustup` and `llvm-rc` on PATH after installing
   `llvm-19` (resource compiler is needed only for cross-check).
+  The focused-WebView2 fallback changes passed `just verify`, `just check` and
+  the Windows-target strict clippy after building the frontend; real Windows
+  testing of that fallback is still pending (see Open threads).
   The UI review pass was checked in the Vite preview for the active, paused,
   unavailable, backend-error, fatal, duplicate-key, boundary and invalid-delay
   states; the layer/status pass rechecked active, paused and layer-active at
@@ -302,6 +324,12 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   telemetry endpoint and no automatic upload.
 - **`feature_enabled` was re-added** after the user requested the tray switch;
   do not remove it again as an accident. `Settings` excludes it.
+- **WebView2 focus fallback**: Chromium/WebView2 foreground windows can make
+  Windows silently skip `WH_KEYBOARD_LL` callbacks for the whole hook chain.
+  Do not diagnose that from missing hook logs alone or rely on reinstalling
+  the hook. The focused page forwards keys and the backend drives the layer
+  and mouse output, with a synthetic `CapsLock` restore after a hold; the
+  global hook remains the only path outside the settings window.
 - **Tray and layer feedback**: `BackendStatus` exposes `layer_active`; the app
   polls status every 100 ms (well below tray-icon latency needs) and emits only
   changes. The three images are generated by `assets/make_icons.py`: base
@@ -349,6 +377,15 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   failure remains, send that copied report or
   `%APPDATA%\enable-touchpad\enable-touchpad.log` with the action sequence.
   The UI was checked via the Vite preview, not inside WebView2.
+- **Focused-WebView2 fallback verification** (added 2026-12-19): on Windows,
+  focus the settings window and confirm holding `CapsLock` enters the mouse
+  layer, enables the touchpad and logs `webview fallback ...`; the configured
+  click keys press/release L/M/R buttons. Confirm a quick tap still toggles
+  CapsLock, a completed hold restores its original state, and focus loss,
+  disabling or shutdown cancels the layer and releases held buttons. Confirm
+  no global hook log lines are required for the focused path, and that a hold
+  started outside the settings window still releases if the key is let go
+  after focus moves to it. Real Windows hardware testing is still pending.
 - **No full engine stop**: `Backend::shutdown` turns the touchpad off and stops
   the watchdog, but kanata's hook threads live until process exit. The Tauri
   Quit path exits immediately after shutdown. If library users need to stay
@@ -485,13 +522,29 @@ change.
   repeated mouse-button-down events without a second filtering hook.
 - `LayerSupervisor` follows the kanata layer by default. Only an
   exit-guard hook observation of a `CapsLock` release (`seen && !down`) turns
-  the effective layer off; this lets a hold work even when background
-  `GetAsyncKeyState` reads false or the hook has not observed `CapsLock` yet.
-  If the layer stays `mouse` 150 ms after an observed release, the supervisor
-  sends `ActOnFakeKey etp-release-layer` (retried every 500 ms). Do not make
+  the effective layer off, unless the focused-WebView2 fallback layer flag is
+  set; this lets a hold work even when background `GetAsyncKeyState` reads
+  false or the hook has not observed `CapsLock` yet. If the layer stays
+  `mouse` 150 ms after an observed release, the supervisor sends
+  `ActOnFakeKey etp-release-layer` (retried every 500 ms). Do not make
   `GetAsyncKeyState` a gate for layer activation again; it is diagnostic-only.
   The supervisor also queries the current layer every 50 ms and consumes
   `LayerChange` notifications on the same control connection.
+- Chromium/WebView2 foreground windows can stop Windows from calling any
+  `WH_KEYBOARD_LL` hook (both the exit guard and kanata). A failed hold with
+  zero new `physical CapsLock` log lines is the expected signature of that
+  failure, not proof the key was never pressed. The focused settings page
+  forwards `CapsLock` and configured click keys and logs `webview fallback ...`;
+  the backend worker injects mouse buttons and sends one synthetic CapsLock
+  tap to restore the OS toggle after a hold (page echoes are ignored for
+  150 ms). The fallback cancels on focus loss and cannot intercept the OS
+  CapsLock toggle before Windows applies it, so the toggle is transiently
+  changed during a fallback hold. Re-hold after focus changes if the fallback
+  hold was cancelled.
+- Keep the `webview_key` Tauri command synchronous; key-down/key-up ordering
+  is required, and an async command could reorder events across the runtime.
+  Tauri injects `State` by value, hence the function-local `expect` for
+  `clippy::needless_pass_by_value`.
 - Install the exit-guard hook after kanata's hook (LL hooks run newest-first).
   A dedicated installer thread waits 500 ms after engine readiness before
   installing it, while the layer supervisor starts immediately. kanata

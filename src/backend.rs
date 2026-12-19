@@ -9,6 +9,8 @@ use crate::engine::{self, Engine};
 use crate::error::BackendError;
 use crate::touchpad;
 use crate::watchdog::{self, Watchdog};
+#[cfg(windows)]
+use crate::webview_input;
 use crate::{config, instance};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -45,6 +47,8 @@ pub struct Backend {
     watchdog: Arc<Watchdog<touchpad::CurrentTouchpad>>,
     watchdog_thread: Mutex<Option<JoinHandle<()>>>,
     shutdown: AtomicBool,
+    #[cfg(windows)]
+    webview: webview_input::FallbackHandle,
 }
 
 impl Backend {
@@ -65,6 +69,12 @@ impl Backend {
         let engine = engine::start_engine(&config, layer_tx)?;
         watchdog.enforce_now();
         let watchdog_thread = watchdog::spawn(Arc::clone(&watchdog), layer_rx);
+        #[cfg(windows)]
+        let webview = webview_input::spawn_windows(
+            webview_input::FallbackConfig::from_config(&config),
+            engine.webview_layer_flag(),
+            engine.webview_release_flag(),
+        );
         log::info!(
             "backend started (feature_enabled={})",
             config.feature_enabled
@@ -79,6 +89,8 @@ impl Backend {
             watchdog,
             watchdog_thread: Mutex::new(Some(watchdog_thread)),
             shutdown: AtomicBool::new(false),
+            #[cfg(windows)]
+            webview,
         })
     }
 
@@ -93,6 +105,20 @@ impl Backend {
     #[must_use]
     pub fn settings(&self) -> Settings {
         self.state().config.settings()
+    }
+
+    /// Forward a key event captured by the focused settings `WebView2` while
+    /// Chromium is suppressing the global low-level keyboard hooks.
+    #[cfg(windows)]
+    pub fn webview_key(&self, code: String, down: bool, repeat: bool) {
+        self.webview.key(code, down, repeat);
+    }
+
+    /// End the focused settings `WebView2` fallback after the window loses
+    /// focus so no layer or mouse button can remain held.
+    #[cfg(windows)]
+    pub fn webview_focus_lost(&self) {
+        self.webview.focus_lost();
     }
 
     /// Set the persisted master switch and apply it without restarting.
@@ -137,6 +163,8 @@ impl Backend {
             self.watchdog.set_managed(false);
         }
         state.config = next;
+        #[cfg(windows)]
+        self.sync_webview_config(&state.config);
         Ok(self.status_for(&state.config))
     }
 
@@ -174,6 +202,8 @@ impl Backend {
             return Err(error);
         }
         state.config = next;
+        #[cfg(windows)]
+        self.sync_webview_config(&state.config);
         Ok(self.status_for(&state.config))
     }
 
@@ -187,6 +217,8 @@ impl Backend {
         if self.shutdown.swap(true, Ordering::AcqRel) {
             return;
         }
+        #[cfg(windows)]
+        self.shutdown_webview();
         let handle = {
             let mut state = self.state();
             if state.shutting_down {
@@ -232,6 +264,19 @@ impl Backend {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Keep the `WebView2` fallback snapshot aligned with the saved config.
+    #[cfg(windows)]
+    fn sync_webview_config(&self, config: &AppConfig) {
+        self.webview
+            .set_config(webview_input::FallbackConfig::from_config(config));
+    }
+
+    /// Stop the `WebView2` fallback worker during shutdown.
+    #[cfg(windows)]
+    fn shutdown_webview(&self) {
+        self.webview.shutdown();
     }
 }
 

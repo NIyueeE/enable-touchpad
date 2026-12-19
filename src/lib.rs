@@ -15,6 +15,8 @@ pub mod logging;
 pub mod paths;
 pub mod touchpad;
 pub mod watchdog;
+#[cfg(any(windows, test))]
+mod webview_input;
 
 mod error;
 

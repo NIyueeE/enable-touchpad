@@ -6,7 +6,9 @@
         clearBackendError,
         copyDiagnostics as copyDiagnosticsRequest,
         loadEditorState,
+        nativeInputBridgeAvailable,
         quitApp,
+        reportWebviewKey,
         saveSettings as saveSettingsRequest,
         subscribeBackendStatus,
     } from "./lib/api";
@@ -112,7 +114,67 @@
     onMount(() => {
         let disposed = false;
         let unlisten: (() => void) | undefined;
+        let capsHeld = false;
+        let listening = false;
         const isDisposed = (): boolean => disposed;
+
+        const isSavedClickKey = (code: string): boolean =>
+            saved !== null &&
+            (code === saved.leftClickKey ||
+                code === saved.middleClickKey ||
+                code === saved.rightClickKey);
+
+        const forwardKey = (
+            code: string,
+            down: boolean,
+            repeat: boolean,
+        ): void => {
+            if (status.featureEnabled && saved !== null) {
+                reportWebviewKey({ code, down, repeat });
+            }
+        };
+
+        const handleFallbackKeyDown = (event: KeyboardEvent): void => {
+            if (!status.featureEnabled || saved === null) {
+                capsHeld = false;
+                return;
+            }
+            if (event.code === "CapsLock") {
+                if (!event.repeat) {
+                    capsHeld = true;
+                }
+                forwardKey("CapsLock", true, event.repeat);
+                return;
+            }
+            if (capsHeld && isSavedClickKey(event.code)) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (!event.repeat) {
+                    forwardKey(event.code, true, false);
+                }
+            }
+        };
+
+        const handleFallbackKeyUp = (event: KeyboardEvent): void => {
+            if (!status.featureEnabled || saved === null) {
+                capsHeld = false;
+                return;
+            }
+            if (event.code === "CapsLock") {
+                capsHeld = false;
+                forwardKey("CapsLock", false, false);
+                return;
+            }
+            if (capsHeld && isSavedClickKey(event.code)) {
+                event.preventDefault();
+                event.stopPropagation();
+                forwardKey(event.code, false, false);
+            }
+        };
+
+        const handleFallbackBlur = (): void => {
+            capsHeld = false;
+        };
 
         const initialize = async (): Promise<void> => {
             try {
@@ -138,11 +200,27 @@
             }
         };
 
+        if (nativeInputBridgeAvailable()) {
+            window.addEventListener("keydown", handleFallbackKeyDown, true);
+            window.addEventListener("keyup", handleFallbackKeyUp, true);
+            window.addEventListener("blur", handleFallbackBlur);
+            listening = true;
+        }
+
         void initialize();
 
         return () => {
             disposed = true;
             unlisten?.();
+            if (listening) {
+                window.removeEventListener(
+                    "keydown",
+                    handleFallbackKeyDown,
+                    true,
+                );
+                window.removeEventListener("keyup", handleFallbackKeyUp, true);
+                window.removeEventListener("blur", handleFallbackBlur);
+            }
         };
     });
 

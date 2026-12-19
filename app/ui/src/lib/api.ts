@@ -5,6 +5,17 @@ import type { BackendSignal, EditorState, SettingsPayload } from "./types";
 
 const isPreview = import.meta.env.DEV && !("__TAURI_INTERNALS__" in window);
 
+export interface WebviewKeyEvent {
+    code: string;
+    down: boolean;
+    repeat: boolean;
+}
+
+/** Whether the focused settings page can forward keys to the native backend. */
+export function nativeInputBridgeAvailable(): boolean {
+    return !isPreview;
+}
+
 export async function loadEditorState(): Promise<EditorState> {
     if (isPreview) {
         const preview = await import("./preview");
@@ -54,4 +65,17 @@ export async function quitApp(): Promise<void> {
         return;
     }
     await invoke("quit_app");
+}
+
+/**
+ * Forward a focused-page key event to the WebView2 fallback. Best effort:
+ * the global hook path still governs input outside this window.
+ */
+export function reportWebviewKey(key: WebviewKeyEvent): void {
+    if (isPreview) {
+        return;
+    }
+    void invoke("webview_key", { key }).catch(() => {
+        // The backend may be shutting down; no page-level recovery is useful.
+    });
 }

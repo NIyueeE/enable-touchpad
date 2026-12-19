@@ -1,6 +1,6 @@
 //! Minimal Win32 FFI surface for enable-touchpad: the precision-touchpad
-//! state query, the soft-toggle chord injection, and the emergency-exit
-//! keyboard guard.
+//! state query, the soft-toggle chord injection, the emergency-exit keyboard
+//! guard, and the WebView2-focused fallback injection.
 #![cfg(windows)]
 //!
 //! This lives in its own crate because the workspace root forbids unsafe code.
@@ -81,6 +81,9 @@ pub mod console;
 
 /// Emergency-exit keyboard guard.
 pub mod exit_guard;
+
+/// Mouse and CapsLock injection for the WebView2-focused fallback.
+pub mod webview;
 
 /// Read whether the precision touchpad is currently enabled.
 ///

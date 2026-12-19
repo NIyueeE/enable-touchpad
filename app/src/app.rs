@@ -17,7 +17,7 @@ use std::time::Duration;
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use tauri::{App, AppHandle, Emitter, Manager, Window, WindowEvent};
+use tauri::{App, AppHandle, Emitter, Manager, State, Window, WindowEvent};
 
 /// Tray icon id.
 const TRAY_ID: &str = "enable-touchpad";
@@ -131,6 +131,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             save_settings,
             clear_backend_error,
             copy_diagnostics,
+            webview_key,
             quit_app
         ])
         .on_window_event(on_window_event)
@@ -317,15 +318,27 @@ fn begin_quit(app: &AppHandle) {
 }
 
 fn on_window_event(window: &Window, event: &WindowEvent) {
-    if let WindowEvent::CloseRequested { api, .. } = event {
-        let state = window.app_handle().state::<AppState>();
-        if state.exiting.load(Ordering::Acquire) {
-            return;
+    match event {
+        WindowEvent::CloseRequested { api, .. } => {
+            let state = window.app_handle().state::<AppState>();
+            if state.exiting.load(Ordering::Acquire) {
+                return;
+            }
+            api.prevent_close();
+            if let Err(error) = window.hide() {
+                log::warn!("could not hide the settings window: {error}");
+            }
         }
-        api.prevent_close();
-        if let Err(error) = window.hide() {
-            log::warn!("could not hide the settings window: {error}");
+        WindowEvent::Focused(focused) => {
+            log::info!("settings window focused={focused}");
+            if !*focused {
+                let state = window.app_handle().state::<AppState>();
+                if let Some(backend) = &state.backend {
+                    backend.webview_focus_lost();
+                }
+            }
         }
+        _ => {}
     }
 }
 
@@ -476,6 +489,17 @@ async fn copy_diagnostics(app: AppHandle) -> Result<(), String> {
     clipboard
         .set_text(report)
         .map_err(|error| format!("could not copy diagnostics: {error}"))
+}
+
+#[tauri::command]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects command State parameters by value"
+)]
+fn webview_key(state: State<'_, AppState>, key: WebviewKeyDto) {
+    if let Some(backend) = &state.backend {
+        backend.webview_key(key.code, key.down, key.repeat);
+    }
 }
 
 #[tauri::command]
@@ -724,6 +748,17 @@ struct SettingsDto {
     middle_click_key: String,
     right_click_key: String,
     language: LanguagePreference,
+}
+
+/// One key event from the focused settings `WebView2`.
+#[derive(Debug, Clone, Deserialize)]
+struct WebviewKeyDto {
+    /// DOM `KeyboardEvent.code`.
+    code: String,
+    /// Whether this is a key-down event.
+    down: bool,
+    /// Whether this is an auto-repeat key-down event.
+    repeat: bool,
 }
 
 impl SettingsDto {

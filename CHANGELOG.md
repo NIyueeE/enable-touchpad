@@ -49,7 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Copy diagnostics button on the fatal screen) copies version, state,
   settings, log path and the latest 64 KiB of the log to the clipboard.
   Nothing is uploaded automatically. Log lines now use local RFC 3339
-  timestamps so copied reports line up with event times.
+  timestamps so copied reports line up with event times. Focused-WebView2
+  fallback events are logged too.
 
 ### Changed
 
@@ -138,6 +139,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   guard installs after a 500 ms startup ordering window with retries while the
   supervisor starts immediately, and forwarding state changes are logged with
   both hook and hardware observations for diagnosis.
+- **Focused settings window hold** — Windows can stop dispatching global
+  low-level keyboard hooks while a Chromium/WebView2 window is foreground,
+  which made the hold fail only while the settings window was focused. The
+  focused page now forwards `CapsLock` and the configured click keys to a
+  backend fallback that drives the same layer/watchdog state, synthesizes
+  mouse buttons directly, restores the CapsLock toggle after a completed
+  hold, and ends cleanly on focus loss or disabling. A stray `CapsLock`
+  release while focused also repairs a layer that started before focus moved
+  to the settings window.
 - **Unsafe and waiver surface** — removed the secondary auto-repeat filter and
   release relay, eliminating their shared locks and held-bit state from the
   low-level hook path. Display-language detection now uses `sys-locale`
