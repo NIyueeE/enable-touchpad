@@ -70,9 +70,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `doctor`, `tools` and `call` for the AweSun-forwarded Windows-MCP
   endpoint. The AweSun GUI client remains the remote transport and WebView2 is
   required by the Tauri test build. The adapter has offline unit and mock-MCP
-  integration tests. A first live Windows session reached Windows-MCP 0.8.5
-  through AweSun and returned a `Snapshot`; the pinned 0.9.1/bootstrap
-  validation is still pending. DSH discovers the renamed skill from the
+  integration tests. Live sessions reached Windows-MCP 0.8.5 (missing
+  `ControlStatus`) and a manually started 0.9.1 instance (adapter `doctor`
+  ready, `ControlStatus` and a `Snapshot` returned); the managed bootstrap
+  profile is still pending. DSH discovers the renamed skill from the
   repository root without a profile change.
 
 ### Changed
@@ -137,6 +138,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Windows-MCP bootstrap Check on an uninstalled target** — `-Mode Check`
+  aborted when `schtasks` reported that the ONLOGON task did not exist, so a
+  fresh Windows host produced a stack trace instead of its JSON status. The
+  task probe now handles a missing task as `false`; a live run on Windows 11
+  completed with `ready: false` and the expected dependency details.
 - **Lost focused-fallback key-ups** — while the settings page was driving a
   click key, the page stopped forwarding its key-up if the backend layer
   status cleared, the saved binding changed, or focus/local state reset

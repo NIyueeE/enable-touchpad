@@ -110,6 +110,13 @@ the `cmd` and `forward` rows require the bound-device path.
    forwarding to `127.0.0.1:8000` failed with an `exec` error, while
    `localhost:8000` worked on the same port.
 
+   A later live session saw the same `exec` error for `localhost:8000` while
+   Windows-MCP was listening, but `localhost:8001` and `localhost:9000`
+   configured. Disconnecting/reconnecting the forward session and restarting
+   the local daemon did not clear it, and a temporary Windows relay from 8001
+   to 8000 reached the engine. Treat this as an AweSun forward-state issue,
+   not proof that the engine is down.
+
 5. Copy the Windows config to a private local file without printing its
    content (the config contains `server.auth_key`), or transfer it with an
    AweSun file session. See `windows-mcp.md` for the no-output command. The
@@ -178,7 +185,7 @@ visual. The adapter saves image content to local files and returns paths.
   fail, stop and report the gate rather than silently switching to visual
   guesswork.
 
-## 7. Field notes from the first live validation
+## 7. Field notes from the live validations
 
 - With `awesun-cli` 1.0.9 and AweSun Windows client 16.8.0.34767, `--fastcode`
   produced `session connect type must be one of: desktop, file` for `cmd` and
@@ -190,8 +197,17 @@ visual. The adapter saves image content to local files and returns paths.
   It exposed the expected core tools but lacked `ControlStatus`, so the
   adapter correctly reported `ready: false`. Pinning Python 3.14 and 0.9.1 is
   required.
-- Forwarding the Windows-MCP port required the target address `localhost`;
-  `127.0.0.1:8000` failed although the server bound that address.
+- After uv's default Python was raised to 3.14, a bare `uvx` instance resolved
+  Windows-MCP 0.9.1 and passed the adapter's `doctor` (`ready: true`), exposing
+  `ControlStatus` and returning a read-only `Snapshot`. It remained a manual
+  diagnostic instance: no auth key, config, ONLOGON task or default tool
+  exclusions. The bootstrap Check, after fixing its missing-task crash,
+  correctly reported `ready: false`.
+- In the first pass, forwarding the Windows-MCP port required the target
+  address `localhost`; `127.0.0.1:8000` failed although the server bound that
+  address. In the second pass, `localhost:8000` itself failed with the same
+  `exec` error while `localhost:8001` and `localhost:9000` configured. A
+  temporary Windows relay bridged the working 8001 channel to port 8000.
 - `session exec` can block or lose output for large or long-running commands
   (`tasklist`, `netstat`, long PowerShell probes). Use short commands, write
   structured diagnostics to files, and pull those files through a `file`

@@ -80,7 +80,11 @@ Python 3.13.9 and resolved Windows-MCP 0.8.5 (`windows_mcp-0.8.5.dist-info`);
 that release requires only Python 3.12, exposes the core tools, and does not
 have `ControlStatus`, so the adapter's pinned tool check correctly reports
 `ready: false`. A manual uvx instance also has no auth key, tool exclusions or
-persistent task. Use it only to diagnose, then return to the bootstrap.
+persistent task. After the target's uv default Python was raised to 3.14, bare
+`uvx` did resolve Windows-MCP 0.9.1 (`windows_mcp-0.9.1.dist-info`) and the
+adapter `doctor` reported `ready: true`, but the instance still had no auth
+key, tool exclusions or persistent task. Use a manual instance only to
+diagnose, then return to the bootstrap.
 
 ## Configuration and auth
 
@@ -137,6 +141,13 @@ Use `localhost` as the remote target address. In the first live validation,
 `127.0.0.1:8000` failed with `failed to set forward config: exec ... failed`
 while `localhost:8000` succeeded; Windows-MCP itself was still bound to
 `127.0.0.1:8000`. The adapter's local endpoint remains `127.0.0.1:<local_port>`.
+
+In a later live session `localhost:8000` failed with the same `exec` error
+while Windows-MCP was listening, but `localhost:8001` and `localhost:9000`
+configured. Disconnecting and reconnecting the forward session, and restarting
+the local AweSun daemon, did not clear it. A temporary Windows TCP relay from
+8001 to 8000 reached the engine for validation. Treat this as an AweSun
+forward-state issue, not proof that Windows-MCP is down.
 
 MCP calls each work through `awesun-cli forward`, so the forward session and
 the MCP server must stay alive for the duration of a test. With
@@ -208,9 +219,12 @@ uv run tests/test_remote_windows.py
 
 The integration tests start a local MCP server in-process, check bearer
 authentication, tool listing, `doctor`, and a `Snapshot` call. They do not test
-the real Windows-MCP package or Windows UIA. A live 0.8.5 instance has returned
-a `Snapshot`; validation of the pinned 0.9.1 bootstrap profile is still
-required.
+the real Windows-MCP package or Windows UIA. Live checks reached 0.8.5 (no
+`ControlStatus`) and a manual 0.9.1 on Python 3.14 (doctor ready,
+`ControlStatus` and `Snapshot` returned). The managed bootstrap profile is
+still unvalidated: live Check on the manual instance correctly returned
+`ready: false` for missing config, auth key and ONLOGON task, and `-Mode
+Install` has not been run.
 
 ## Failure matrix
 

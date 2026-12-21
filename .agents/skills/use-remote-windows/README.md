@@ -109,7 +109,9 @@ The adapter's PEP 723 metadata pins the local MCP client SDK (`mcp==2.4.0`);
   as above; `127.0.0.1` failed in the first live test.
 - **Pin the engine:** bare `uvx windows-mcp serve` can pick Python 3.13 and
   Windows-MCP 0.8.5; that lacks `ControlStatus` and fails the adapter's
-  required-tool check. Use the bootstrap or
+  required-tool check. Even after uv's default became 3.14 and bare uvx
+  resolved 0.9.1, the instance remained diagnostic (no auth, exclusions or
+  persistent task). Use the bootstrap or
   `uvx --python 3.14 --from windows-mcp==0.9.1 ...`.
 - **`session exec` and file transfer:** avoid large or long-running direct
   command output; write diagnostics to files and retrieve them with a `file`
@@ -124,10 +126,11 @@ uv run .agents/skills/use-remote-windows/tests/test_remote_windows.py
 
 The integration tests start a local MCP server in the test process and exercise
 authentication, tool listing and a `Snapshot` call. They do not replace a live
-Windows validation. The Windows bootstrap has been parser-checked. A first live
-connection reached Windows-MCP 0.8.5 through AweSun and returned a `Snapshot`;
-the pinned 0.9.1 instance, bootstrap `-Mode Check`, and an adapter `doctor`
-with `ready: true` still need the next validation pass.
+Windows validation. A manual Windows-MCP 0.9.1 instance on Python 3.14 has
+passed the adapter's `doctor` (`ready: true`), returned `ControlStatus` and a
+read-only `Snapshot` through AweSun. The bootstrap Check has run live and
+correctly reported `ready: false` for that manual profile because its config,
+auth and ONLOGON task were absent; the `-Mode Install` path is still untested.
 
 ## Upstream
 

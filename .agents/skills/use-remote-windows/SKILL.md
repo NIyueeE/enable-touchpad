@@ -47,14 +47,20 @@ Implemented in this skill:
 - `tests/test_remote_windows.py` — offline unit tests and MCP integration tests.
 
 The adapter passes offline tests against a mock MCP server. The bootstrap has
-been syntax-checked but still needs a live Windows validation. Do not report a
-real target as ready until both the bootstrap `-Mode Check` and the adapter
-`doctor` succeed.
+been syntax-checked and its `-Mode Check` path has run live; `-Mode Install`
+still needs a live Windows validation. Do not report a managed target as ready
+until both the bootstrap `-Mode Check` and the adapter `doctor` succeed.
 
-A live connection has demonstrated the AweSun-forward/UIA path: it reached a
-Windows-MCP 0.8.5 instance and returned a `Snapshot`. That unpinned instance
-lacked `ControlStatus`; the pinned 0.9.1 instance and the bootstrap Check and
-Install path still need the next validation pass.
+Two live passes have exercised the AweSun-forward/UIA path. A manually started
+Windows-MCP 0.8.5 instance returned a `Snapshot` but lacked `ControlStatus`. A
+later manually started Windows-MCP 0.9.1 instance on Python 3.14 exposed
+`ControlStatus`, returned a `Snapshot`, and made the adapter's `doctor` report
+`ready: true`. It was still a diagnostic `uvx` instance: `bootstrap -Mode
+Check` returned `ready: false` because the canonical config, auth key,
+ONLOGON task and `uv tool install` record were absent, and the default tool
+exclusions were not applied. The bootstrap Check was fixed after a live run
+showed it aborting on a missing scheduled task; `-Mode Install` remains
+unvalidated.
 
 ## Field-verified constraints
 

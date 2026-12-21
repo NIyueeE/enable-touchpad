@@ -274,9 +274,10 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   `<projectRoot>/.agents/skills`, so the renamed skill appears in the live
   catalog without a profile change. The bootstrap has been syntax-checked and
   the adapter passes offline mock-MCP tests. A first live Windows session
-  reached a Windows-MCP 0.8.5 instance and returned a snapshot, but the pinned
-  0.9.1/bootstrap readiness path is still pending. No credentials or tokens
-  are stored in the repository.
+  reached a Windows-MCP 0.8.5 instance and returned a snapshot; a second live
+  pass reached a manual Windows-MCP 0.9.1 instance with adapter `doctor`
+  `ready: true`. The managed bootstrap profile is still pending. No credentials
+  or tokens are stored in the repository.
 - **Verification (2026-12-21, Windows-MCP dependency)**: `just fmt` and
   `just check` passed after the dependency change (docs gate, frontend
   check/build and 23 tests, strict Rust clippy, cargo audit/deny, and 56
@@ -287,15 +288,26 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   globalization; `windows/requirements.json` parsed; and DSH loaded the updated
   `use-remote-windows` skill from the project path. The next bullet records the
   first live Windows session.
-- **Live Windows validation (2026-12-21)**: with the device bound and a host
-  access password configured, `--remote-id` opened `cmd`, `file` and `forward`
-  sessions and the adapter connected through an AweSun forward tunnel. A
-  read-only Windows-MCP `Snapshot` succeeded and returned the UIA tree for the
-  active Windows desktop. The running engine was Windows-MCP 0.8.5 from the
-  unpinned `uvx windows-mcp serve` cache on Python 3.13.9, so `ControlStatus`
-  was absent and the adapter correctly reported `ready: false`; `127.0.0.1` as
-  the forward target also failed while `localhost` worked. The pinned 0.9.1
-  bootstrap/check/doctor-ready path still needs validation.
+- **Live Windows validation (2026-12-21, two passes)**: with the device bound
+  and a host access password configured, `--remote-id` opened `cmd`, `file`
+  and `forward` sessions and the adapter connected through an AweSun forward
+  tunnel. Pass 1 ran Windows-MCP 0.8.5 from the unpinned `uvx windows-mcp
+  serve` cache on Python 3.13.9: `ControlStatus` was absent, so the adapter
+  correctly reported `ready: false`, but a read-only `Snapshot` succeeded.
+  After uv's default Python was raised to 3.14, pass 2 verified the cache
+  contained `windows_mcp-0.9.1.dist-info`: adapter `doctor` returned `ready:
+  true`, and both `ControlStatus` and a read-only `Snapshot` succeeded. The
+  instance was still a manual diagnostic start with no auth key, canonical
+  config, ONLOGON task or default tool exclusions (`PowerShell` and `Registry`
+  were exposed). The bootstrap `-Mode Check` run exposed a Check-mode crash
+  when `schtasks` reported the absent task; the missing-task case is now
+  handled, and the live Check completed with `ready: false`. `-Mode Install`
+  remains unvalidated. In pass 2, AweSun refused a `localhost:8000` forward
+  with `exec ... failed` while the server was listening and while
+  `localhost:8001` and `localhost:9000` configured; fresh forward sessions and
+  a local daemon restart did not clear it. A temporary Windows TCP relay from
+  8001 to 8000 reached the 0.9.1 engine. The cause of the port-8000 refusal is
+  unconfirmed.
 - **Verification (2026-12-21, first feedback-loop layer)**: `just verify` and
   `just check` passed on Linux (23 frontend tests including the new key-bridge
   race cases, 56 backend tests plus the CLI smoke test, strict Rust clippy,
@@ -513,18 +525,20 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   manual testing. The in-VM environment may report the precision touchpad as
   unavailable; keyboard layer, synthesized buttons and focus/hook behavior
   remain testable, while the physical touchpad toggle may still need hardware.
-- **Remote Windows Windows-MCP validation (in progress, 2026-12-21)**: the
-  earlier AweSun MCP route stays parked; no global DSH MCP entry was installed
-  and the official Linux GUI client was not installed. The bound-device path
-  works: `cmd`, `file` and `forward` open with `--remote-id` and the host
-  access password, the adapter returned a read-only Windows-MCP `Snapshot`, and
-  `awesun-cli config clean-cache` resolves a stale offline display. The first
-  live engine was 0.8.5 on Python 3.13.9 from unpinned `uvx`, missing
-  `ControlStatus`, so the acceptance path is still incomplete. Next: raise uv's
-  default Python to 3.14 and restart the pinned 0.9.1 instance (or approve the
-  bootstrap `-Mode Install`), run bootstrap Check and adapter `doctor` to
-  `ready: true`, then test a controlled action. Windows-Use remains excluded
-  because it embeds another LLM agent.
+- **Remote Windows Windows-MCP validation (engine path validated, managed
+  profile open, 2026-12-21)**: the earlier AweSun MCP route stays parked; no
+  global DSH MCP entry was installed and the official Linux GUI client was not
+  installed. The bound-device path works: `cmd`, `file` and `forward` open with
+  `--remote-id` and the host access password, the adapter returned a read-only
+  Windows-MCP `Snapshot`, and `awesun-cli config clean-cache` resolves a stale
+  offline display. The first live engine was 0.8.5 on Python 3.13.9 from
+  unpinned `uvx`, missing `ControlStatus`. After uv's default Python was raised
+  to 3.14, a manual 0.9.1 instance passed the adapter `doctor` and served
+  `ControlStatus` plus `Snapshot`, but its manual profile lacks the bootstrap
+  config/auth/task and tool exclusions. Next: decide whether to approve the
+  bootstrap `-Mode Install`, get a clean `localhost:8000` forward again, run
+  bootstrap Check to `ready: true`, then test a controlled action. Windows-Use
+  remains excluded because it embeds another LLM agent.
 - **No full engine stop**: `Backend::shutdown` turns the touchpad off and stops
   the watchdog, but kanata's hook threads live until process exit. The Tauri
   Quit path exits immediately after shutdown. If library users need to stay

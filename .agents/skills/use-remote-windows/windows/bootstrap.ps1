@@ -173,8 +173,12 @@ function Test-TcpListening {
 }
 
 function Test-TaskInstalled {
-    & schtasks /Query /TN $taskName 2>$null | Out-Null
-    return ($LASTEXITCODE -eq 0)
+    try {
+        & schtasks /Query /TN $taskName 2>$null | Out-Null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    }
 }
 
 function Wait-ForPort {
