@@ -36,7 +36,7 @@ something the next session needs to know.
 Everything else (tray mechanics, engine hosting, logging, single-instance
 guard, stuck-layer recovery, release pipeline) is supporting implementation.
 
-## Current state (2026-12-19, `main`)
+## Current state (2026-12-21, `main`)
 
 - **Workspace shape**: root package `enable-touchpad-backend` (library),
   `etp-ffi` (Windows-only FFI), and product package `enable-touchpad` under
@@ -121,6 +121,27 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   While the fallback layer flag is set, the supervisor bypasses the
   hook-release gate and does not run the stuck-layer repair. The fallback is
   disabled in the Vite preview.
+- **Fallback simulator and trace**: `FallbackState` now uses worker-relative
+  integer milliseconds. Page keys, focus loss and config changes enter through
+  `handle_event`, and timeout ticks plus the handoff poll enter through
+  `advance`; the Windows worker and the test simulator share those methods and
+  `next_wake_ms`. The test-only `src/webview_input/sim.rs` drives the real
+  state machine with a virtual clock and generated page, hook, focus,
+  effective-layer, config and timer sequences. Its oracle checks mouse-button
+  press/release pairing, no duplicate presses, layer/handoff output
+  consistency, no swallowed keys outside handoff, no handoff release without
+  an observed key release, valid CapsLock restore taps, no feature output
+  while disabled, and full release/quiescence after synthetic key-ups. It
+  models the two injected `CapsLock` echo events that follow a restore tap.
+  The normal test runs 4,096 seeds and asserts coverage counts for holds,
+  clicks, handoff starts and handoff-button presses; the ignored
+  `simulated_fallback_survives_deeper_fuzzing` test runs 65,536 seeds. A
+  failure is shrunk to a short scenario and printed with its seed. The worker
+  also writes each real wake to a bounded NDJSON trace
+  (`enable-touchpad-webview.ndjson`, 4 MiB active plus one `.old` generation)
+  with the trigger, ordered reads/effects and full before/after state; write
+  failure disables tracing without stopping the fallback. Trace I/O happens
+  only on the worker thread, never in the exit-guard callback.
 - **Exit guard**: the only low-level keyboard hook is a lock-free, allocation-free
   callback installed by a dedicated installer thread 500 ms after engine
   readiness (LL hooks run newest-first, so it runs before kanata's hook). It
@@ -425,6 +446,23 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   log lines are required for the focused path, and that a hold started outside
   the settings window still releases if the key is let go after focus moves to
   it. Real Windows hardware testing is still pending.
+- **Interactive Windows test rig (next feedback-loop layer)**: the first layer
+  (deterministic state-machine simulation, generated invariants and structured
+  trace) is in place. The user will provide a Windows machine for the second
+  layer; no interactive rig exists in this container. Hosted GitHub runners
+  are not a reliable interactive desktop and a self-hosted runner registered
+  as a Windows service runs in Session 0, so use a dedicated Windows 11 VM
+  with autologon and an interactive runner, or direct remote control. Drive
+  keys and pointer input from the hypervisor's virtual USB devices (for
+  example QEMU QMP `input-send-event`), not `SendInput`: the exit guard rejects
+  `LLKHF_INJECTED`, and a test-only bypass would stop validating the
+  production hook path. The harness must observe from outside the app (a
+  target window that records `WM_LBUTTONDOWN`/`WM_LBUTTONUP`/`WM_MOUSEMOVE`,
+  `GetAsyncKeyState`, foreground window, screenshots) and collect the NDJSON
+  trace. Then scenarios can be dispatched and failures downloaded without
+  manual testing. The in-VM environment may report the precision touchpad as
+  unavailable; keyboard layer, synthesized buttons and focus/hook behavior
+  remain testable, while the physical touchpad toggle may still need hardware.
 - **No full engine stop**: `Backend::shutdown` turns the touchpad off and stops
   the watchdog, but kanata's hook threads live until process exit. The Tauri
   Quit path exits immediately after shutdown. If library users need to stay
@@ -598,6 +636,20 @@ change.
   is required, and an async command could reorder events across the runtime.
   Tauri injects `State` by value, hence the function-local `expect` for
   `clippy::needless_pass_by_value`.
+- Keep `FallbackState` free of `Instant`, sleeps and FFI: all time enters as
+  `now_ms` and all external observations/effects go through `Output`. The
+  simulator uses the same `handle_event`/`advance`/`next_wake_ms` paths as the
+  worker. After touching focus, handoff, swallow, restore-tap or timer logic,
+  run the normal test suite, then
+  `cargo test --locked -p enable-touchpad-backend simulated_fallback_survives_deeper_fuzzing -- --ignored --nocapture`
+  for 65,536 seeds (about 2 s here). A failure names its seed and prints a
+  minimized `Scenario`; add that scenario as a regression test. The simulator
+  models injected `CapsLock` echo events after restore taps, so do not remove
+  that scheduling without checking the quick-release cases. The worker trace
+  is separate from the human log: one JSON line per wake uses `t_ms` relative
+  to that worker session, `trigger`, ordered `effects` (including reads), and
+  `before`/`after` state. The active file is
+  `enable-touchpad-webview.ndjson`; rotation keeps one `.old` file at 4 MiB.
 - Install the exit-guard hook after kanata's hook (LL hooks run newest-first).
   A dedicated installer thread waits 500 ms after engine readiness before
   installing it, while the layer supervisor starts immediately. kanata

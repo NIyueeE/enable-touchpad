@@ -11,7 +11,7 @@
 | `src/keys.rs` | bindable-key allowlist, W3C/legacy name resolution and Windows VK mapping |
 | `src/generator.rs` | kanata generator: tap/hold CapsLock, virtual-key mouse layer with a forced-release repair action, and the disabled pass-through config |
 | `src/paths.rs` | portable user data-directory resolution |
-| `src/logging.rs` | local RFC 3339 file logging, executable-directory fallback, log path and bounded tail reader for diagnostics |
+| `src/logging.rs` | local RFC 3339 file logging, executable-directory fallback, log/trace paths and bounded tail reader for diagnostics |
 | `src/instance.rs` | single-instance guard backed by an OS file lock |
 | `src/engine/mod.rs` | engine boundary, compile-time platform selection and `LayerEvent` |
 | `src/engine/windows.rs` | embedded kanata, dynamic loopback control port, confirmed reloads, layer supervisor with hook-observed CapsLock release, WebView2 focus handoff and stuck-layer repair |
@@ -20,7 +20,9 @@
 | `src/touchpad/windows.rs` | Windows 11 precision-touchpad query and Ctrl+Win+F24 chord control |
 | `src/touchpad/unsupported.rs` | non-Windows touchpad placeholder |
 | `src/watchdog.rs` | managed desired-state policy, settle guard, failure backoff and final off cleanup |
-| `src/webview_input.rs` | focused-WebView2 fallback state machine and worker: layer/click handling, CapsLock restore, focus-loss handoff and synthetic mouse output while Chromium suppresses global hooks |
+| `src/webview_input.rs` | focused-WebView2 fallback state machine and worker: millisecond-timed layer/click handling, CapsLock restore, focus-loss handoff, synthetic mouse output while Chromium suppresses global hooks, and per-wake NDJSON tracing |
+| `src/webview_input/sim.rs` | test-only deterministic virtual-clock simulator, coverage-checked fuzzing, invariant oracle and failure shrinker for the fallback state machine |
+| `src/webview_trace.rs` | bounded JSON-lines trace effects and rotating trace file writer for the fallback worker |
 | `etp-ffi/` | Windows-only FFI leaf: touchpad state, chord and WebView2-fallback injection, exit-chord keyboard guard with CapsLock observation, and hidden-console guard |
 | `app/Cargo.toml` | product package `enable-touchpad`; Tauri dependencies are Windows-only |
 | `app/src/main.rs` | product entry point: version flag, Windows Tauri launch, non-Windows stub |

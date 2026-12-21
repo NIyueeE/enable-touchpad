@@ -17,6 +17,8 @@ pub mod touchpad;
 pub mod watchdog;
 #[cfg(any(windows, test))]
 mod webview_input;
+#[cfg(any(windows, test))]
+mod webview_trace;
 
 mod error;
 

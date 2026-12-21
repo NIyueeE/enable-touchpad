@@ -53,7 +53,9 @@ still toggles Caps Lock.
 - **Diagnostics** — a copy button beside the status pill (and on the fatal
   screen) copies version, runtime state, settings, log path and the latest log
   lines to the clipboard. Nothing is uploaded automatically; log lines carry
-  local RFC 3339 timestamps.
+  local RFC 3339 timestamps. The focused-input fallback also writes a bounded
+  NDJSON trace to `%APPDATA%\enable-touchpad\enable-touchpad-webview.ndjson`
+  with the fallback key codes, state changes and ordered output actions.
 - **Safe shutdown** — quitting turns the touchpad off and stops the watchdog,
   even if the layer is held. A second launch focuses the existing window.
 
@@ -149,7 +151,8 @@ behaviour. `just check` runs the full local chain and `just verify` runs the
 deterministic CI/release chain. `enable-touchpad --version` prints the version
 and exits; use a terminal (or a debug build) to see the output. Logs go to
 `%APPDATA%\enable-touchpad\enable-touchpad.log`; the settings copy button
-collects its recent lines for support.
+collects its recent lines for support. The structured fallback trace is
+`%APPDATA%\enable-touchpad\enable-touchpad-webview.ndjson`.
 
 ## Development
 
@@ -169,6 +172,13 @@ clippy `all`/`pedantic`, denies `unwrap_used`/`expect_used`/`dbg_macro`, and
 forbids `unsafe_code` outside the FFI leaf. The UI uses strict TypeScript,
 `eslint` `strictTypeChecked` plus `eslint-plugin-svelte`, `svelte-check`, and
 Prettier with no warnings allowed. `just check` and CI enforce both ecosystems.
+
+The focused-WebView2 fallback is covered by a test-only deterministic
+virtual-clock simulator in `src/webview_input/sim.rs`: the normal test suite
+searches 4,096 generated page/hook/focus/layer/timer sequences and checks
+button, layer, handoff and quiescence invariants. The ignored
+`simulated_fallback_survives_deeper_fuzzing` test searches 65,536 seeds and
+prints a minimized replay on failure.
 
 The infrastructure follows
 [rust-agents-template](https://github.com/NIyueeE/rust-agents-template):

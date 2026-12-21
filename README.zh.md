@@ -40,7 +40,9 @@
   启用开关与鼠标层活动。关闭窗口会隐藏到托盘。
 - **诊断信息** —— 状态胶囊旁的复制按钮(以及致命错误页上的按钮)会把版本、
   运行状态、设置、日志路径和最近日志复制到剪贴板。不会自动上传;日志使用本地
-  RFC 3339 时间戳。
+  RFC 3339 时间戳。聚焦输入回退还会把回退按键码、状态变化与有序输出动作写入
+  有界的 NDJSON 追踪文件
+  `%APPDATA%\enable-touchpad\enable-touchpad-webview.ndjson`。
 - **安全退出** —— 退出时关闭触摸板并停掉看门狗,即使层正被按住。第二次
   启动会聚焦已有窗口。
 
@@ -119,7 +121,8 @@ just run     # 构建 UI 并启动 Tauri 应用
 `just verify` 运行确定性的 CI/release 检查链。`enable-touchpad --version`
 会打印版本并退出;请在终端(或使用 debug 构建)查看输出。日志位于
 `%APPDATA%\enable-touchpad\enable-touchpad.log`;设置里的复制按钮会收集最近
-日志供排查使用。
+日志供排查使用。结构化回退追踪位于
+`%APPDATA%\enable-touchpad\enable-touchpad-webview.ndjson`。
 
 ## 开发
 
@@ -138,6 +141,12 @@ just run     # 构建 UI 并启动 Tauri 应用
 并在 FFI 叶子 crate 之外禁止 `unsafe_code`。UI 使用严格 TypeScript、
 `eslint` `strictTypeChecked` 加 `eslint-plugin-svelte`、`svelte-check` 与
 Prettier,任何警告都不允许。`just check` 与 CI 同时守护两个生态。
+
+聚焦 WebView2 的回退由 `src/webview_input/sim.rs` 中仅测试使用的确定性虚拟
+时钟仿真器覆盖:常规测试会搜索 4,096 组生成的页面/钩子/焦点/层/定时器事件
+序列,检查鼠标键、层、交接与静止后状态不变量。忽略的
+`simulated_fallback_survives_deeper_fuzzing` 测试会搜索 65,536 个种子,并在
+失败时打印缩小后的复现序列。
 
 基础设施沿用
 [rust-agents-template](https://github.com/NIyueeE/rust-agents-template):

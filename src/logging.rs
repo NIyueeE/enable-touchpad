@@ -12,12 +12,24 @@ use std::path::{Path, PathBuf};
 /// Absolute path of the log file, or `None` when no directory is available.
 #[must_use]
 pub fn log_path() -> Option<PathBuf> {
+    data_path("enable-touchpad.log")
+}
+
+/// Absolute path of the structured `WebView2` input trace.
+#[must_use]
+pub fn webview_trace_path() -> Option<PathBuf> {
+    data_path("enable-touchpad-webview.ndjson")
+}
+
+/// Resolve a file next to the application log, with the executable directory
+/// as the fallback.
+fn data_path(file_name: &str) -> Option<PathBuf> {
     let directory = paths::data_dir().ok().or_else(|| {
         std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
     });
-    directory.map(|directory| directory.join("enable-touchpad.log"))
+    directory.map(|directory| directory.join(file_name))
 }
 
 /// Configure file logging. Failing to open the log file is not fatal: the

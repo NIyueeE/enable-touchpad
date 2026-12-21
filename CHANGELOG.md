@@ -51,6 +51,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Nothing is uploaded automatically. Log lines now use local RFC 3339
   timestamps so copied reports line up with event times. Focused-WebView2
   fallback events are logged too.
+- **Fallback trace and simulation** — each focused-WebView2 fallback worker wake
+  appends one bounded NDJSON record with its trigger, exact output reads and
+  actions, and state before and after. The trace lives at
+  `%APPDATA%\enable-touchpad\enable-touchpad-webview.ndjson` and rotates a
+  single `.old` generation at 4 MiB; the low-level hook thread never
+  participates. The real state machine is also driven by a deterministic
+  virtual-clock simulator over generated page, hook, focus, layer and timer
+  interleavings in the test suite, with shrinking to a small replay and a
+  coverage check that holds, clicks and focus handoffs were actually reached.
 
 ### Changed
 

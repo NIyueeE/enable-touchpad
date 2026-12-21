@@ -11,7 +11,7 @@
 | `src/keys.rs` | 可绑定键白名单、W3C/旧短名解析与 Windows VK 映射 |
 | `src/generator.rs` | kanata 生成器:点按/按住 CapsLock、带强制释放修复动作的虚拟键鼠标层,以及禁用时的直通配置 |
 | `src/paths.rs` | 跨平台用户数据目录解析 |
-| `src/logging.rs` | 本地 RFC 3339 文件日志、可执行文件目录回退、日志路径与诊断用有界尾部读取 |
+| `src/logging.rs` | 本地 RFC 3339 文件日志、可执行文件目录回退、日志/追踪路径与诊断用有界尾部读取 |
 | `src/instance.rs` | 基于操作系统文件锁的单实例保护 |
 | `src/engine/mod.rs` | 引擎边界、编译期平台选择与 `LayerEvent` |
 | `src/engine/windows.rs` | 内嵌 kanata、动态回环控制端口、确认式重载、根据钩子观察到的 CapsLock 松开修复卡层与 WebView2 焦点交接的层监督线程 |
@@ -20,7 +20,9 @@
 | `src/touchpad/windows.rs` | Windows 11 精确式触摸板状态查询与 Ctrl+Win+F24 组合键控制 |
 | `src/touchpad/unsupported.rs` | 非 Windows 触摸板占位 |
 | `src/watchdog.rs` | 受管理的目标状态策略、settle 守卫、失败退避与最终关闭清理 |
-| `src/webview_input.rs` | 聚焦 WebView2 的回退状态机与工作线程:Chromium 压掉全局钩子时的层/点击键处理、CapsLock 恢复、失焦交接与鼠标输出注入 |
+| `src/webview_input.rs` | 聚焦 WebView2 的回退状态机与工作线程:毫秒级层/点击键处理、CapsLock 恢复、失焦交接、Chromium 压掉全局钩子时的鼠标输出注入,以及每次唤醒的 NDJSON 追踪 |
+| `src/webview_input/sim.rs` | 仅测试使用的回退状态机确定性虚拟时钟仿真器、带覆盖度检查的模糊测试、不变量判定与失败缩小器 |
+| `src/webview_trace.rs` | 回退工作线程的有界 JSON Lines 追踪效果与轮转文件写入器 |
 | `etp-ffi/` | 仅 Windows 的 FFI 叶子:触摸板状态、组合键与 WebView2 回退注入、带 CapsLock 观察的退出组合键键盘拦截与隐藏控制台保护 |
 | `app/Cargo.toml` | 产品包 `enable-touchpad`;Tauri 依赖只在 Windows 存在 |
 | `app/src/main.rs` | 产品入口:版本参数、Windows Tauri 启动、非 Windows 占位 |
