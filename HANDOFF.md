@@ -342,6 +342,20 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   adapter `doctor` returned `ready:true` with `ControlStatus`, and a read-only
   `Snapshot` succeeded. No remote AweSun state reset was needed. Helper tests
   now cover restored-listener reuse and listener filtering.
+- **Clean-state bootstrap and action-loop validation (2026-12-21)**: the
+  managed Windows-MCP process tree was stopped, all AweSun sessions were
+  disconnected, and the helper state and cached auth config were removed while
+  the installed uv tool, task and target config remained. A fresh
+  `preflight --remote-id` passed; `prepare` returned `check_ready:false` with
+  `next_action:install_required`; approved `install` restarted Windows-MCP,
+  after which Check was `ready:true`, adapter `doctor` was `ready:true`, and a
+  read-only `Snapshot` succeeded. The live action loop then launched Notepad3,
+  switched it to the foreground, closed it via a label click, and verified
+  closure with a fresh Snapshot. It also opened Run with `win+r`, typed a
+  marker into the focused edit field with exact readback, verified the value
+  in a fresh Snapshot, closed Run with Escape, and restored Edge via its
+  taskbar button after the transient dialog left no active foreground window.
+  No file was saved and no input ran against a foreground game.
 - **Verification (2026-12-21, remote-Windows bootstrap)**: Python
   `ruff format --check` and `ruff check` passed for the helper, adapter and
   tests; 18 adapter tests and 10 bootstrap-helper tests passed;
@@ -576,9 +590,9 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   `ready:true`, `ControlStatus` and a read-only `Snapshot` succeeded, and the
   managed config was authenticated with its task installed and telemetry opted
   out. The generic preflight/prepare/install helper is the supported path.
-  Remaining: validate the ONLOGON task across logoff/reboot; run a controlled
-  action; and cover Windows 10, non-admin and non-English targets. Windows-Use
-  remains excluded because it embeds another LLM agent.
+  Remaining: validate the ONLOGON task across logoff/reboot and cover
+  Windows 10, non-admin and non-English targets. Windows-Use remains excluded
+  because it embeds another LLM agent.
 - **No full engine stop**: `Backend::shutdown` turns the touchpad off and stops
   the watchdog, but kanata's hook threads live until process exit. The Tauri
   Quit path exits immediately after shutdown. If library users need to stay

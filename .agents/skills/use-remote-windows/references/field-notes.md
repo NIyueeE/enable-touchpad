@@ -44,6 +44,11 @@ Validation status:
   read-only `Snapshot` succeeded. The tunnel used an equivalent loopback
   target because AweSun had stale entries for the preferred addresses (see
   below).
+- The live action loop passed on the reference target: `App` launched and
+  focused an editor, a label-based `Click` closed it with fresh-Snapshot
+  verification, and `Shortcut` + label-based `Type` filled the Run edit field
+  with exact readback before a fresh Snapshot and Escape cleanup. Restoring
+  the previous window required an explicit taskbar click and verification.
 - Not yet exercised live: reboot/logoff persistence of the task, Windows 10,
   non-admin users, and non-English Windows locales.
 
@@ -111,10 +116,20 @@ Validation status:
   environment and reports `windows_mcp_installed_version: null` for a manual
   instance. Package-version evidence for a manual instance comes from the
   cache's `windows_mcp-<version>.dist-info`.
-- **Stop a manual instance before installing.** `-Mode Install` now stops an
-  existing managed task and fails clearly if port 8000 remains occupied. A
-  manual `uvx` instance holding the port is detected by the helper as
-  `stop_manual_server`; stop it before rerunning `prepare` and `install`.
+- **The managed ONLOGON task can detach its server process.** The task action
+  runs `start-server.cmd`, and the task can report `Ready` while the
+  `python -m windows_mcp serve` child still listens on port 8000. `schtasks
+  /End` then does not free the port; `-Mode Install` fails its port-closed
+  check rather than killing an unidentified process. To reset, verify the
+  listener and its command line belong to the managed install, terminate that
+  process tree, and rerun `prepare`/`install`. A manual `uvx` instance is
+  reported by the helper as `stop_manual_server`.
+- **Closing a transient injected dialog may not restore foreground.** After
+  `win+r`, typing into the Run field, and closing with Escape, a fresh
+  Snapshot reported no active window even though the previous Edge window
+  remained open. Clicking the Edge taskbar button restored focus and its UIA
+  tree. Always verify the focused window after injected dialog actions and
+  restore the intended window explicitly.
 - **AweSun internal services can outlive a reset.** After repeated session
   create/disconnect cycles, more than one `awesun-cli --internal-service`
   process was observed after `stop-daemon`. Confirm ownership and listening
