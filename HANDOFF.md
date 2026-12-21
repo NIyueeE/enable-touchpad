@@ -263,15 +263,27 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
 - **Docs-only path**: only markdown and `docs/**` take the two-gate shortcut.
   `assets/**` is no longer docs-only because the app uses assets at build and
   runtime.
-- **Project-local AweSun CLI skill**: `.agents/skills/awesun-cli/` vendors
-  `OrayDev/awesun-cli-skill` v1.0.6 (upstream commit `3f54475`, MIT) with its
-  `SKILL.md`, scenario guides, coordinate helper, README and LICENSE. DSH's
-  filesystem skill provider scans `<projectRoot>/.agents/skills`, so the skill
-  appeared in the live catalog without any profile change. It contains only
-  instructions and helper scripts; actual remote control requires the optional
-  global `@aweray/awesun-cli` package and an authenticated CLI account. It is
-  not the native Windows MCP server and no credentials or tokens are stored in
-  the repository.
+- **Project-local remote Windows skill**: `.agents/skills/use-remote-windows/`
+  is a project-owned fork of `OrayDev/awesun-cli-skill` v1.0.6 (upstream
+  commit `3f54475aef189a013822e2600368de2325ea3542`, MIT), renamed from
+  `awesun-cli`. It retains the upstream scenario guides and coordinate helper
+  and adds `SKILL.md` plus `references/remote-windows-guide.md` with the remote
+  Windows preparation checklist and the UIA-first observation, action and
+  verification contract; `UPSTREAM.md` records the fork. DSH scans
+  `<projectRoot>/.agents/skills`, so the renamed skill appeared in the live
+  catalog without any profile change. The Windows-side UIA helper and local
+  runner are not implemented yet; current remote control still requires the
+  optional global `@aweray/awesun-cli` package and an authenticated CLI
+  account. No credentials or tokens are stored in the repository.
+- **Verification (2026-12-21, private remote Windows skill)**: `just fmt` and
+  `just check` passed after the fork and rename (docs gate, frontend
+  check/build and 23 tests, strict Rust clippy, cargo audit/deny, and 56
+  backend tests plus the CLI smoke test). DSH's live catalog switched to
+  `use-remote-windows`, and loading that skill succeeded from
+  `.agents/skills/use-remote-windows/`; every resource path referenced by the
+  new `SKILL.md` exists, and `coordinates.py` returned the expected
+  `(0.5, 0.5)`. The Windows-side UIA helper was not implemented or tested;
+  that remains the next step.
 - **Verification (2026-12-21, first feedback-loop layer)**: `just verify` and
   `just check` passed on Linux (23 frontend tests including the new key-bridge
   race cases, 56 backend tests plus the CLI smoke test, strict Rust clippy,
@@ -280,7 +292,7 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   passed with `RUSTUP_HOME=/opt/rust/rustup` and `llvm-rc` on PATH after
   building the frontend. No real Windows interaction was available here; the
   page-side bridge and low-level hook behavior still need the interactive
-  Windows rig (see Open threads). The vendored `awesun-cli` skill was
+  Windows rig (see Open threads). The previously vendored `awesun-cli` skill was
   discovered live in the DSH catalog and loaded from the project path; its
   coordinate helper passed a smoke test, and `just verify`/`just check`
   remained green after the addition. No release tag was created.
@@ -489,15 +501,20 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   manual testing. The in-VM environment may report the precision touchpad as
   unavailable; keyboard layer, synthesized buttons and focus/hook behavior
   remain testable, while the physical touchpad toggle may still need hardware.
-- **Remote-control MCP integration (paused 2026-12-21)**: the DSH host is a
-  Linux container, so a Windows stdio command
-  (`C:\Users\...\awesun-mcp-server.exe`) cannot be spawned here and the
-  Windows loopback API (`127.0.0.1:8908`) is unreachable. No global DSH MCP
-  entry was installed. The official Linux GUI client contains MCP support and
-  can fetch a Linux `awesun-mcp-server` helper, but it has not been installed
-  or tested in this headless container (it would need Xvfb plus a QR login).
-  The project currently has the vendored CLI skill only; prefer trying the
-  official Linux GUI client before writing a CLI-to-MCP wrapper.
+- **Remote Windows UIA helper (next implementation step, 2026-12-21)**: the
+  earlier AweSun MCP route is parked. The DSH host is a Linux container, so a
+  Windows stdio command (`C:\Users\...\awesun-mcp-server.exe`) cannot be
+  spawned here and the Windows loopback API (`127.0.0.1:8908`) is unreachable.
+  No global DSH MCP entry was installed, and the official Linux GUI client was
+  not installed. The project now has the private
+  `.agents/skills/use-remote-windows/` fork with the UIA-first guide, but the
+  Windows-side helper and local runner are still absent. Before implementing
+  them, verify that an AweSun `cmd` session runs in the interactive user
+  desktop and can load Windows PowerShell 5.1 UIA, and test whether one
+  verification code can open `cmd` and `forward` sessions together.
+  Windows-MCP is an optional later engine (Python 3.14+, uv, loopback); it is
+  not the default. Windows-Use is not the default because it embeds another
+  LLM agent.
 - **No full engine stop**: `Backend::shutdown` turns the touchpad off and stops
   the watchdog, but kanata's hook threads live until process exit. The Tauri
   Quit path exits immediately after shutdown. If library users need to stay
@@ -691,13 +708,20 @@ change.
   clears or bindings change; `blur`, disable and unload clear the set. Its
   Vitest suite includes deterministic mixed race sequences. A click key-up for
   a remembered press must never require the current layer/status gate.
-- `.agents/skills/awesun-cli/` is an upstream MIT-licensed skill, not project
-  code: update it by recopying the complete `SKILL.md`, `references/`,
-  `scripts/`, `README.md` and `LICENSE` from `OrayDev/awesun-cli-skill`, and
-  keep the vendored version/commit noted above current. Never add account
-  names, device IDs, codes or tokens to the skill; the CLI keeps login state
-  outside the repository. The CLI daemon is optional and should be stopped
-  after a headless session (`awesun-cli stop-daemon`).
+- `.agents/skills/use-remote-windows/` is a project-owned fork of the upstream
+  MIT-licensed skill, not a vendor mirror. Do not overwrite it by recopying
+  upstream. Maintain `UPSTREAM.md`, preserve the project's `SKILL.md`,
+  `README.md` and `references/remote-windows-guide.md`, and merge upstream
+  reference updates deliberately; keep `LICENSE` and its copyright notice.
+  Never add account names, device IDs, passwords, codes or tokens to the
+  skill; the CLI keeps login state outside the repository. The CLI daemon is
+  optional and should be stopped after a headless session
+  (`awesun-cli stop-daemon`).
+- The remote Windows guide defines the target UIA loop, but no Windows-side
+  UIA helper or local runner is bundled yet. Do not report UIA observation or
+  UIA-based verification as complete until the helper exists and has been
+  tested on the target Windows host; record screenshot or coordinate evidence
+  as such.
 - Install the exit-guard hook after kanata's hook (LL hooks run newest-first).
   A dedicated installer thread waits 500 ms after engine readiness before
   installing it, while the layer supervisor starts immediately. kanata

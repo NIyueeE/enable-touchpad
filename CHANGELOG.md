@@ -60,13 +60,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   virtual-clock simulator over generated page, hook, focus, layer and timer
   interleavings in the test suite, with shrinking to a small replay and a
   coverage check that holds, clicks and focus handoffs were actually reached.
-- **Project-local AweSun CLI skill** — vendor the MIT-licensed
-  `OrayDev/awesun-cli-skill` v1.0.6 under `.agents/skills/awesun-cli/` with its
-  scenario references, coordinate helper and license. DSH discovers it from
-  the repository root and loads it on demand. It drives the optional headless
-  `awesun-cli` controller (device discovery, sessions, desktop, files,
-  commands and port forwarding), not a native MCP server, and requires an
-  authenticated CLI account.
+- **Private remote Windows skill** — fork the MIT-licensed
+  `OrayDev/awesun-cli-skill` v1.0.6 (commit `3f54475`) into the project-owned
+  `.agents/skills/use-remote-windows/`. It retains the upstream scenario
+  references and coordinate helper, records provenance in `UPSTREAM.md`, and
+  replaces the entry point with an initial UIA-first remote Windows guide:
+  target prerequisites (AweSun GUI client, interactive desktop, Windows
+  PowerShell/UIA, WebView2), session selection, a structured
+  observation/action/verification contract, and safety limits. The
+  Windows-side UIA helper and local runner remain the next implementation
+  step. DSH discovers the renamed skill from the repository root without a
+  profile change.
 
 ### Changed
 

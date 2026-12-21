@@ -4,7 +4,7 @@
 
 | Path | Purpose |
 |------|---------|
-| `.agents/skills/awesun-cli/` | project-local Agent Skill vendored from `OrayDev/awesun-cli-skill` v1.0.6 (MIT): scenario guides and coordinate helper for driving the optional headless `awesun-cli` remote-control controller |
+| `.agents/skills/use-remote-windows/` | project-owned Agent Skill forked from `OrayDev/awesun-cli-skill` v1.0.6 (MIT): initial UIA-first remote-Windows workflow plus the upstream `awesun-cli` scenario guides and coordinate helper |
 | `src/lib.rs` | backend library exports and runtime API (`Backend`, `BackendStatus`) |
 | `src/backend.rs` | composition root: instance lock, config, engine, watchdog, settings/enable transactions, shutdown |
 | `src/config.rs` | `AppConfig` (including `feature_enabled`), `Settings` (delay, keys, language), validation, canonical key names and `config.json` first-run creation/load/save |

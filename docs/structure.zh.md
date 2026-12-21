@@ -4,7 +4,7 @@
 
 | 路径 | 用途 |
 |------|------|
-| `.agents/skills/awesun-cli/` | 从 `OrayDev/awesun-cli-skill` v1.0.6(MIT)引入的项目级 Agent Skill:用于驱动可选的无界面 `awesun-cli` 远控主控端的场景指南与坐标辅助脚本 |
+| `.agents/skills/use-remote-windows/` | 从 `OrayDev/awesun-cli-skill` v1.0.6(MIT) fork 出的项目自有 Agent Skill:UIA-first 远程 Windows 初始工作流,以及上游 `awesun-cli` 场景指南与坐标辅助脚本 |
 | `src/lib.rs` | 后端库导出与运行时 API(`Backend`、`BackendStatus`) |
 | `src/backend.rs` | 组合根:实例锁、配置、引擎、看门狗、设置/启用事务与关闭 |
 | `src/config.rs` | `AppConfig`(含 `feature_enabled`)、`Settings`(时延、键位、语言)、校验、规范键名与 `config.json` 首次创建/读写 |
