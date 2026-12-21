@@ -67,6 +67,37 @@ function Write-Utf8NoBom {
     [System.IO.File]::WriteAllText($Path, $Text, $utf8)
 }
 
+function Invoke-NativeCapture {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [Parameter(Mandatory = $true)][string[]]$Arguments
+    )
+    $previous = $ErrorActionPreference
+    $exitCode = 1
+    $text = ""
+    try {
+        $ErrorActionPreference = "Continue"
+        $lines = & $FilePath @Arguments 2>&1 | ForEach-Object {
+            if ($_ -is [System.Management.Automation.ErrorRecord]) {
+                $_.ToString()
+            } else {
+                [string]$_
+            }
+        }
+        $exitCode = $LASTEXITCODE
+        $text = (($lines | Out-String).Trim())
+    } catch {
+        $exitCode = 1
+        $text = ((($_ | Out-String).Trim()))
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+    return [pscustomobject]@{
+        ExitCode = $exitCode
+        Output = $text
+    }
+}
+
 function Find-Uv {
     $command = Get-Command uv -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($null -ne $command) {
@@ -82,11 +113,14 @@ function Find-Uv {
 function Get-InstalledToolVersion {
     param([Parameter(Mandatory = $true)][string]$Uv)
     try {
-        $lines = & $Uv tool list 2>$null
+        $result = Invoke-NativeCapture -FilePath $Uv -Arguments @("tool", "list")
+        if ($result.ExitCode -ne 0) {
+            return $null
+        }
     } catch {
         return $null
     }
-    foreach ($line in $lines) {
+    foreach ($line in ($result.Output -split "`r?`n")) {
         if ([string]$line -match '^windows-mcp\s+v(\S+)') {
             return [string]$Matches[1]
         }
@@ -96,8 +130,12 @@ function Get-InstalledToolVersion {
 
 function Find-WindowsMcp {
     param([Parameter(Mandatory = $true)][string]$Uv)
+    $toolBin = $null
     try {
-        $toolBin = (& $Uv tool dir --bin 2>$null | Select-Object -First 1)
+        $result = Invoke-NativeCapture -FilePath $Uv -Arguments @("tool", "dir", "--bin")
+        if ($result.ExitCode -eq 0) {
+            $toolBin = (($result.Output -split "`r?`n") | Select-Object -First 1)
+        }
     } catch {
         $toolBin = $null
     }
@@ -174,8 +212,8 @@ function Test-TcpListening {
 
 function Test-TaskInstalled {
     try {
-        & schtasks /Query /TN $taskName 2>$null | Out-Null
-        return ($LASTEXITCODE -eq 0)
+        $result = Invoke-NativeCapture -FilePath "schtasks" -Arguments @("/Query", "/TN", $taskName)
+        return ($result.ExitCode -eq 0)
     } catch {
         return $false
     }
@@ -194,6 +232,20 @@ function Wait-ForPort {
         Start-Sleep -Milliseconds 500
     }
     return (Test-TcpListening -Port $Port)
+}
+
+function Wait-ForPortClosed {
+    param(
+        [int]$Seconds = 15
+    )
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $deadline) {
+        if (-not (Test-TcpListening -Port $port)) {
+            return $true
+        }
+        Start-Sleep -Milliseconds 300
+    }
+    return (-not (Test-TcpListening -Port $port))
 }
 
 function New-AuthKey {
@@ -264,7 +316,7 @@ function Enable-TelemetryOptOut {
 }
 
 function Restart-ServerTask {
-    & schtasks /End /TN $taskName 2>$null | Out-Null
+    $null = Invoke-NativeCapture -FilePath "schtasks" -Arguments @("/End", "/TN", $taskName)
     $deadline = (Get-Date).AddSeconds(10)
     while ((Get-Date) -lt $deadline) {
         if (-not (Test-TcpListening -Port $port)) {
@@ -272,8 +324,8 @@ function Restart-ServerTask {
         }
         Start-Sleep -Milliseconds 300
     }
-    & schtasks /Run /TN $taskName 2>$null | Out-Null
-    return ($LASTEXITCODE -eq 0)
+    $run = Invoke-NativeCapture -FilePath "schtasks" -Arguments @("/Run", "/TN", $taskName)
+    return ($run.ExitCode -eq 0)
 }
 
 function Get-State {
@@ -336,6 +388,16 @@ if ([Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
     throw "Install mode must run on Windows."
 }
 
+$taskInstalled = Test-TaskInstalled
+if ($taskInstalled) {
+    $null = Invoke-NativeCapture -FilePath "schtasks" -Arguments @("/End", "/TN", $taskName)
+    if (-not (Wait-ForPortClosed -Seconds 15)) {
+        throw "Port $port is still listening after stopping the $taskName task. Stop the unmanaged Windows-MCP process before installing."
+    }
+} elseif (Test-TcpListening -Port $port) {
+    throw "Port $port is already listening while the $taskName task is not installed. Stop the unmanaged manual Windows-MCP process before installing."
+}
+
 $uv = Find-Uv
 if ($null -eq $uv) {
     $installer = Invoke-WebRequest -Uri "https://astral.sh/uv/install.ps1" -UseBasicParsing
@@ -348,13 +410,13 @@ if ($null -eq $uv) {
 
 $installedVersion = Get-InstalledToolVersion -Uv $uv
 if ($installedVersion -ne $version) {
-    $pythonOutput = & $uv python install $pythonVersion 2>&1 | Out-String
-    if ($LASTEXITCODE -ne 0) {
-        throw "uv python install $pythonVersion failed: $($pythonOutput.Trim())"
+    $pythonResult = Invoke-NativeCapture -FilePath $uv -Arguments @("python", "install", $pythonVersion)
+    if ($pythonResult.ExitCode -ne 0) {
+        throw "uv python install $pythonVersion failed: $($pythonResult.Output)"
     }
-    $installOutput = & $uv tool install --python $pythonVersion --force "windows-mcp==$version" 2>&1 | Out-String
-    if ($LASTEXITCODE -ne 0) {
-        throw "uv tool install windows-mcp==$version failed: $($installOutput.Trim())"
+    $toolResult = Invoke-NativeCapture -FilePath $uv -Arguments @("tool", "install", "--python", $pythonVersion, "--force", "windows-mcp==$version")
+    if ($toolResult.ExitCode -ne 0) {
+        throw "uv tool install windows-mcp==$version failed: $($toolResult.Output)"
     }
 }
 
@@ -369,9 +431,9 @@ if ($null -eq $authKey) {
 }
 Write-CanonicalConfig -AuthKey $authKey -UnattendedMode ([bool]$Unattended)
 
-$installOutput = & $windowsMcp install --transport $transport --host $listenHost --port $port --force 2>&1 | Out-String
-if ($LASTEXITCODE -ne 0) {
-    throw "windows-mcp install failed: $($installOutput.Trim())"
+$windowsMcpResult = Invoke-NativeCapture -FilePath $windowsMcp -Arguments @("install", "--transport", $transport, "--host", $listenHost, "--port", "$port", "--force")
+if ($windowsMcpResult.ExitCode -ne 0) {
+    throw "windows-mcp install failed: $($windowsMcpResult.Output)"
 }
 
 if (-not $KeepTelemetry) {

@@ -1,199 +1,193 @@
 ---
 name: use-remote-windows
-description: "通过 AweSun(向日葵) 远程操作 Windows 的项目级工作流：远程环境准备、Windows-MCP 强制依赖、UIA 快照、结构化动作与验证。适用于远程 Windows 控制、Windows 应用测试、UI 自动化和远程测试机管理。"
-version: "0.2.0"
+description: "通过 AweSun(向日葵) 远程操作 Windows 的通用工作流：设备预检、Windows-MCP bootstrap、UIA 快照、结构化动作与验证。适用于远程 Windows 控制、Windows 应用测试、UI 自动化和远程测试机管理。"
+version: "0.3.0"
 ---
 
 # Use Remote Windows
 
-Project-owned fork of the MIT-licensed `OrayDev/awesun-cli-skill` v1.0.6,
-extended with the project's Windows computer-use workflow. The full profile
-has hard Windows-side dependencies: the AweSun GUI client and Windows-MCP. The
-Linux-side `awesun-cli` remains the session, file and loopback-forward
-transport. This skill owns the bootstrap/doctor prompts and a thin local
-adapter; it does not modify or embed Windows-MCP.
+AweSun (`awesun-cli`) is the remote transport. Windows-MCP is the required UIA
+and action engine. The skill provides:
 
-## Scope and dependency contract
+- `scripts/bootstrap_remote_windows.py` — Linux-side preflight/bootstrap helper
+  for sessions, file staging, the Windows-MCP Check/Install gate, the forward
+  tunnel and the local state file.
+- `scripts/remote_windows.py` — local MCP adapter (`doctor`, `tools`, `call`)
+  that can read the helper's state file.
+- `windows/bootstrap.ps1` and `windows/requirements.json` — Windows-side
+  `-Mode Check` / approved `-Mode Install` and the pinned dependency manifest.
+- References for the UIA loop, Windows-MCP details, upstream AweSun commands
+  and observed environment behavior.
 
-- **AweSun CLI (Linux)** + **AweSun GUI client (Windows)**: connection,
-  Windows `cmd`, file transfer, desktop fallback and loopback forwarding.
-- **Windows-MCP (Windows)**: required UIA/Computer Use engine for this skill.
-  The pinned version and tool set live in `windows/requirements.json`. Its
-  Python 3.14+ runtime is managed by `uv` during bootstrap.
-- An active, unlocked **interactive user desktop** is required. Windows-MCP
-  cannot be replaced by a Windows service in session 0.
-- **WebView2 Runtime** is needed by the `enable-touchpad` Tauri test build.
-- Not required: the AweSun official `awesun-mcp-server.exe`, an "accessibility
-  mode" setting, Inspect.exe, or a custom PowerShell UIA helper.
-- File transfer and Windows command tasks can use `awesun-cli` alone. The
-  full UIA/CUA workflow requires Windows-MCP; if it is missing or unreachable,
-  stop and report the dependency failure instead of silently degrading to
-  screenshots.
+Run the commands below with this skill's directory as the working directory.
+Project-specific prerequisites and verification hooks belong in the consuming
+repository's `AGENTS.md`; this skill intentionally contains none.
 
-Read `references/windows-mcp.md` for the pinned engine details, authentication,
-tool policy and failure matrix. Read `references/remote-windows-guide.md` for
-the connection procedure and the UIA-first loop.
+## Hard dependencies
 
-## Current implementation status
+- An AweSun CLI login on the Linux controller and the AweSun GUI client on the
+  Windows target.
+- A bound device with a host access password or a saved `awesun-cli device
+  grant`. `--fastcode` is not enough: in `awesun-cli` 1.0.9 it cannot open
+  `cmd` or `forward`, which this workflow needs.
+- Windows-MCP 0.9.1 on Python 3.14+ per the pinned manifest, reachable over
+  loopback streamable HTTP.
+- An unlocked, logged-in interactive Windows desktop. A Windows service or
+  session 0 is not valid.
 
-Implemented in this skill:
+File transfer and command work can use `awesun-cli` alone. The full
+computer-use profile stops when Windows-MCP is missing or unreachable instead
+of silently degrading to screenshot-only control. Windows-Use and other nested
+LLM agents are out of scope.
 
-- `windows/requirements.json` — pinned Windows-MCP version, Python version,
-  transport, required tools and default excluded tools.
-- `windows/bootstrap.ps1` — read-only `-Mode Check` and approved `-Mode Install`
-  provisioning.
-- `scripts/remote_windows.py` — local MCP adapter with `doctor`, `tools` and
-  `call`.
-- `tests/test_remote_windows.py` — offline unit tests and MCP integration tests.
+## Bootstrap contract
 
-The adapter passes offline tests against a mock MCP server. The bootstrap has
-been syntax-checked and its `-Mode Check` path has run live; `-Mode Install`
-still needs a live Windows validation. Do not report a managed target as ready
-until both the bootstrap `-Mode Check` and the adapter `doctor` succeed.
+### Inputs to collect once
 
-Two live passes have exercised the AweSun-forward/UIA path. A manually started
-Windows-MCP 0.8.5 instance returned a `Snapshot` but lacked `ControlStatus`. A
-later manually started Windows-MCP 0.9.1 instance on Python 3.14 exposed
-`ControlStatus`, returned a `Snapshot`, and made the adapter's `doctor` report
-`ready: true`. It was still a diagnostic `uvx` instance: `bootstrap -Mode
-Check` returned `ready: false` because the canonical config, auth key,
-ONLOGON task and `uv tool install` record were absent, and the default tool
-exclusions were not applied. The bootstrap Check was fixed after a live run
-showed it aborting on a missing scheduled task; `-Mode Install` remains
-unvalidated.
+Ask the user for:
 
-## Field-verified constraints
+- the target remote id (a bound device, not a fastcode);
+- confirmation that the Windows AweSun client is online and the desktop is
+  unlocked;
+- explicit approval before any provisioning (`-Mode Install` or the helper's
+  `install` command);
+- a secure credential source. Preferred: a private 0600 file at
+  `~/.config/use-remote-windows/awesun-host-access.key` (or a path passed with
+  `--host-access-file`). A saved `awesun-cli device grant` is an alternative.
+  Never ask the user to paste the host access password into chat or put it in
+  the repository.
 
-These were observed on a live Windows target with `awesun-cli` 1.0.9 and an
-AweSun Windows client 16.8.0.34767:
+### State and credentials
 
-- **This workflow needs a bound device.** `--fastcode` allows only `desktop`
-  and `file`; it rejects `cmd` and `forward`. Connect by `--remote-id` with the
-  host access password to get the three session types needed for Windows-MCP.
-  A temporary fastcode session cannot replace that setup.
-- **Do not trust an offline device-list result blindly.** If the target UI says
-  it is online, run `awesun-cli config clean-cache` and query `device ls`
-  again before reporting it offline.
-- **Use `localhost` as the forward target address.** Forwarding
-  `127.0.0.1:8000` failed with `failed to set forward config: exec ... failed`;
-  forwarding `localhost:8000` succeeded, although Windows-MCP itself binds
-  `127.0.0.1:8000`. Verify the chosen channel with a small probe.
-- **Do not start with bare `uvx windows-mcp serve`.** If uv picks Python 3.13,
-  it resolves Windows-MCP 0.8.5 instead of the pinned 0.9.1; that instance lacks
-  `ControlStatus`. Use the bootstrap, or run
-  `uvx --python 3.14 --from windows-mcp==0.9.1 windows-mcp serve` with the
-  streamable-HTTP flags.
-- **`session exec` is fragile for large or long-running output.** Unfiltered
-  `tasklist`/`netstat` and long PowerShell probes can time out and leave the
-  command session unresponsive. Use short commands, or write diagnostics to a
-  file and retrieve them through a `file` session. If a session hangs after a
-  timeout, disconnect and reconnect it.
+One JSON state file per target is kept at
+`~/.config/use-remote-windows/state.json` by default (`XDG_CONFIG_HOME` is
+honored). It records the target's remote id, name and hostname, the session
+ids, the remote staging directory, the Check result, the forward local port,
+the install outcome and the path to the private Windows-MCP config. It never
+stores the host access password, the Windows-MCP bearer key or other secrets.
+The adapter reads the same file through `--state-file` or `WINDOWS_MCP_STATE`.
 
-## First connection
+Use a separate `--state-file` for each target; do not run concurrent
+bootstraps for the same target. The helper reuses only sessions recorded in
+this state file and verifies the target hostname before trusting them. Unknown
+AweSun sessions are left alone. When not using the defaults, pass the same
+`--state-file`, `--host-access-file` or `--use-saved-grant` options to every
+helper invocation.
 
-1. **Controller preflight:** run `awesun-cli login status` and
-   `awesun-cli session ls`. Reuse an existing session when possible.
-   For this workflow, connect to the bound device by `--remote-id` with its
-   host access password; `--fastcode` can open only `desktop` and `file`.
-2. **Remote dependency check:** upload `windows/requirements.json` and
-   `windows/bootstrap.ps1` to the Windows target (a `file` session works).
-   From a `cmd` session, run:
+### Stage 0 — preflight
 
-   ```powershell
-   powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\path\to\windows\bootstrap.ps1 -Mode Check
-   ```
+```sh
+uv run scripts/bootstrap_remote_windows.py preflight --remote-id <remote-id>
+```
 
-3. **Provision only with approval:** `-Mode Install` installs `uv`/Python if
-   needed, installs the pinned Windows-MCP package, writes the canonical
-   config, registers the Windows-MCP logon task and starts it. It is an
-   explicit software-installation and persistence action; get the user's
-   approval first. Use `-Unattended` only on a dedicated test machine if the
-   desktop-control consent countdown should be zero.
-4. **Tunnel the engine:** open an AweSun `forward` session for Windows loopback
-   port 8000 and read the dynamically assigned local port:
+Preflight checks the Linux controller (`awesun-cli` and login), the target's
+online state (refreshing AweSun's device cache once if it first appears
+offline), and the credential source. It does not install anything or open a
+session. Continue only when it reports the controller and target as usable. If
+the host access file is missing, either create it privately or confirm that a
+saved device grant exists and pass `--use-saved-grant`.
 
-   ```sh
-   awesun-cli forward config <forward_session_id> \
-     --channels '[{"channel_id":"windows-mcp","address":"localhost","port":8000}]'
-   ```
+### Stage 1 — prepare and Check
 
-   The remote target address is `localhost`; the adapter still connects to
-   `127.0.0.1:<local_port>` on the Linux side.
+```sh
+uv run scripts/bootstrap_remote_windows.py prepare --remote-id <remote-id>
+```
 
-5. **Get the bearer key without printing it:** the key is `server.auth_key` in
-   `%USERPROFILE%\.windows-mcp\config.toml`. Copy that file to a private local
-   file or extract the key through a no-output pipeline; never paste it into
-   the conversation or repository. The adapter can read a downloaded config
-   with `--auth-key-config`. See `references/windows-mcp.md`.
-6. **Run the local doctor:** with the skill base directory as the working root:
+The helper opens, or safely reuses from state, a `cmd`, `file` and `forward`
+session. It uploads `windows/requirements.json` and `windows/bootstrap.ps1` to
+a private Windows temp directory, runs `bootstrap.ps1 -Mode Check` with its
+JSON redirected to a file, and fetches that file through the `file` session.
+When Check is ready, it also transfers the private Windows-MCP config and
+configures the forward. It saves the outcome in the state file. Follow its
+returned `next_action` rather than inferring progress from a generic `doctor`
+result. The forward target tries `localhost`, then the equivalent `localhost.`
+when AweSun has a stale mapping. If both are rejected, stop and reset the
+remote AweSun forward state rather than accumulating more sessions or aliases.
 
-   ```sh
-   export WINDOWS_MCP_URL='http://127.0.0.1:<local_port>/mcp/'
-   export WINDOWS_MCP_AUTH_KEY_CONFIG="$HOME/.config/use-remote-windows/windows-mcp.toml"
-   uv run scripts/remote_windows.py doctor
-   ```
+If Check is `ready: false` because the managed config, auth key or ONLOGON task
+is absent, that is a clean target rather than an engine failure. Ask the user
+for approval and continue with the install stage. If `server_listening` is
+true while no scheduled task is installed, an unmanaged manual server is
+present; stop it after approval and rerun `prepare` before installing. If
+Check reports a different dependency problem, fix that or stop; do not skip
+ahead to doctor.
 
-   `ready: true` requires the AweSun host checks, an authenticated MCP
-   connection and every required tool. The bootstrap Check separately verifies
-   the pinned Windows-MCP package version. The adapter always enforces a
-   loopback endpoint unless `--allow-non-loopback` is passed.
+### Stage 2 — install, only with explicit approval
 
-## The loop
+```sh
+uv run scripts/bootstrap_remote_windows.py install --user-approved-install
+```
 
-1. **Observe with `Snapshot` first**, not `Screenshot`:
-   `uv run scripts/remote_windows.py call Snapshot --args '{"use_vision": false}'`.
-   It returns the desktop/window state and interactive elements. Use
-   `Screenshot` only for visual-only questions, missing UIA data or a failed
-   assertion.
-2. **Choose labels from the latest snapshot only.** Re-read after every action;
-   labels and element positions can become stale.
-3. **Act with Windows-MCP.** Prefer its UIA-guided tools (`Click`, `Type`,
-   `Scroll`, `Move`, `Shortcut`, `App`, `MultiEdit`, `MultiSelect`, `WaitFor`).
-   `Click`/`Type` accept a UIA label but resolve it to coordinates and inject
-   input; they are not direct `InvokePattern` calls. `Type` may use UIA
-   `ValuePattern` for field readback/clearing internally.
-4. **Verify** with another `Snapshot` or `WaitFor`, and with application logs
-   when available. For `enable-touchpad`, read
-   `%APPDATA%\enable-touchpad\enable-touchpad-webview.ndjson`.
-5. **Close transport:** disconnect the `cmd`/`forward` sessions and run
-   `awesun-cli stop-daemon`. Windows-MCP itself is the required persistent
-   engine and remains installed/running; remove it only on the user's request.
+Pass this flag only after the user has explicitly approved installing and
+persisting Windows-MCP. The helper reruns Check, runs
+`bootstrap.ps1 -Mode Install`, waits for completion without relying on a
+long-lived `session exec`, and refreshes Check and the state file. If Check is
+already ready, the helper refreshes verification without rerunning Install. A
+fresh Install may start, stop or re-register the Windows-MCP user task. Do not
+pass `--unattended` or `--keep-telemetry` to the helper (which pass
+`-Unattended` or `-KeepTelemetry` to the script) unless the user specifically
+requests them.
 
-## Action semantics and hard rules
+### Stage 3 — verify and first observation
 
-- **Do not claim strict UIA Pattern-first.** Windows-MCP uses UIA-derived labels
-  but its click/type actions are coordinate input under the hood. Report the
-  actual channel and tool used.
-- Use `Snapshot` with `use_vision: false` for the default low-image loop.
-  A screenshot is never sent through this adapter by default; when requested,
-  images are written to local files and only their paths are returned.
-- UIA labels are valid only for the snapshot that produced them. Verify every
-  action; do not chain stale labels.
-- The default server config excludes `PowerShell` and `Registry`. Do not enable
-  them without a concrete need; use the AweSun `cmd` session for shell work.
-- Do not read passwords, type secrets into fields, or print auth keys. No
-  credentials belong in the repository.
-- Do not auto-elevate. UIPI can block elevated windows; report the block.
-- Injected input is not physical input. The project's exit guard filters
-  `LLKHF_INJECTED`; validate CapsLock, low-level hooks and the precision
-  touchpad with a virtual USB HID or real hardware.
-- Keep `Windows-Use` and other nested LLM agents out of the loop. DSH is the
-  planner; Windows-MCP is the execution engine.
-- Installing/reinstalling dependencies, enabling extra tools, stopping the
-  engine, persistent services and AweSun device binding all need explicit user
-  approval.
+```sh
+uv run scripts/remote_windows.py doctor
+uv run scripts/remote_windows.py call Snapshot \
+  --args '{"use_vision": false}'
+```
 
-## Reference map
+If you used a non-default state file, pass `--state-file <path>` to both
+commands. `doctor` must report `ready: true`, an authenticated MCP connection
+and all required tools. The managed bootstrap is complete only when both the
+Windows bootstrap Check and the adapter doctor report ready. A manual `uvx`
+diagnostic instance can have a ready doctor while Check remains false; report
+it as diagnostic, not as the managed profile.
+
+## The action loop
+
+1. Observe with `Snapshot` and `use_vision: false` first.
+2. Choose labels only from that snapshot; labels and positions go stale.
+3. Act through Windows-MCP tools (`Click`, `Type`, `Scroll`, `Move`,
+   `Shortcut`, `App`, `WaitFor`, ...). `Click` and `Type` resolve UIA labels to
+   coordinates and inject input; they are not direct `InvokePattern` or
+   `ValuePattern` execution.
+4. Verify with a fresh `Snapshot` or `WaitFor`, and with the application's own
+   trace when the consuming project's `AGENTS.md` defines one.
+5. If the helper's state indicates stale sessions or a broken tunnel, rerun
+   `prepare`; do not create unrecorded sessions.
+
+See `references/remote-windows-guide.md` for the manual equivalent, evidence
+rules and cleanup.
+
+## Hard rules
+
+- Do not use `--fastcode` for `cmd` or `forward` under `awesun-cli` 1.0.9; use
+  the bound-device path and a host access password or saved grant.
+- Never print, copy into the repository, or request in chat a host access
+  password, bearer key or other secret. Use 0600 files; the helper handles
+  them without echoing.
+- Use `localhost`, then `localhost.`, as the AweSun forward target addresses. A
+  forward error is not proof that Windows-MCP is down; if both are rejected,
+  reset the remote AweSun forward state instead of trying more aliases.
+- Do not create parallel session sets for one target or kill unknown sessions.
+  One helper state owns the sessions it created.
+- Do not auto-install, auto-elevate, enable extra tools or stop the engine
+  without approval. Do not switch to screenshot-only control when the UIA
+  dependency is unavailable; report the dependency failure.
+- The managed Windows-MCP config excludes `PowerShell` and `Registry`. Do not
+  enable them without a concrete, user-approved reason; use the AweSun `cmd`
+  session for shell work.
+- Input injected through Windows-MCP is not physical input. If the target
+  application filters injected events, use virtual hardware or real input for
+  that validation.
+- Keep another LLM agent (Windows-Use or equivalent) out of the loop.
+
+## References
 
 | Task | Reference |
 |------|-----------|
-| Windows-MCP pin, install, auth, tool policy and failure matrix | `references/windows-mcp.md` |
-| Remote Windows connection procedure and UIA-first loop | `references/remote-windows-guide.md` |
-| Account and authentication | `references/account-guide.md` |
-| Device discovery, power control and grants | `references/device-guide.md` |
-| Target resolution and connection credentials | `references/connection-guide.md` |
-| Desktop screenshot, mouse and keyboard fallback | `references/desktop-guide.md` |
-| File browse and transfer | `references/file-guide.md` |
-| Windows `cmd` / Linux or macOS `ssh` execution | `references/remote-exec-guide.md` |
-| Loopback port forwarding | `references/port-forwarding-guide.md` |
-| Visual element locating and normalized coordinates | `references/ui-locator.md`, `references/ui-patterns.md`, `scripts/coordinates.py` |
+| Manual connection procedure, UIA loop, evidence rules | `references/remote-windows-guide.md` |
+| Windows-MCP pin, bootstrap semantics, auth, tool policy and failures | `references/windows-mcp.md` |
+| Live environment observations, implementation status and validation history | `references/field-notes.md` |
+| Upstream AweSun scenario documentation | `references/*-guide.md` |
+| Pixel-to-normalized coordinate helper | `scripts/coordinates.py` |

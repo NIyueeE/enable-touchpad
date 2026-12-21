@@ -267,16 +267,18 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   is a project-owned fork of `OrayDev/awesun-cli-skill` v1.0.6 (upstream
   commit `3f54475aef189a013822e2600368de2325ea3542`, MIT), renamed from
   `awesun-cli`. Windows-MCP 0.9.1 is now the required UIA engine; AweSun
-  remains the transport. The fork adds `windows/requirements.json`,
-  `windows/bootstrap.ps1`, `scripts/remote_windows.py`,
-  `tests/test_remote_windows.py`, `references/windows-mcp.md` and the updated
-  `remote-windows-guide.md`; `SKILL.md` owns the dependency contract. DSH scans
+  remains the transport. The generic entry point owns the bootstrap contract;
+  `scripts/bootstrap_remote_windows.py` handles preflight, session reuse, file
+  staging, Check capture, forward selection and a non-secret state file;
+  `scripts/remote_windows.py` is the state-aware MCP adapter. The fork also
+  adds `windows/requirements.json`, `windows/bootstrap.ps1`, offline adapter
+  and helper tests, and the `windows-mcp.md`, `remote-windows-guide.md` and
+  `field-notes.md` references. `enable-touchpad`-specific WebView2, trace and
+  hook constraints moved into `AGENTS.md` §8. DSH scans
   `<projectRoot>/.agents/skills`, so the renamed skill appears in the live
-  catalog without a profile change. The bootstrap has been syntax-checked and
-  the adapter passes offline mock-MCP tests. A first live Windows session
-  reached a Windows-MCP 0.8.5 instance and returned a snapshot; a second live
-  pass reached a manual Windows-MCP 0.9.1 instance with adapter `doctor`
-  `ready: true`. The managed bootstrap profile is still pending. No credentials
+  catalog without a profile change. The helper ran `-Mode Install` live; the
+  pinned managed profile reached Check `ready:true` and adapter `doctor
+  ready:true` with `ControlStatus` and a read-only `Snapshot`. No credentials
   or tokens are stored in the repository.
 - **Verification (2026-12-21, Windows-MCP dependency)**: `just fmt` and
   `just check` passed after the dependency change (docs gate, frontend
@@ -286,9 +288,9 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   `call`, and a wrong-key failure); `ruff check` and format checks passed;
   `windows/bootstrap.ps1` parsed in PowerShell 7.7.1 with invariant
   globalization; `windows/requirements.json` parsed; and DSH loaded the updated
-  `use-remote-windows` skill from the project path. The next bullet records the
-  first live Windows session.
-- **Live Windows validation (2026-12-21, two passes)**: with the device bound
+  `use-remote-windows` skill from the project path. The next bullets record the
+  live Windows sessions.
+- **Live Windows validation (2026-12-21, passes 1–2)**: with the device bound
   and a host access password configured, `--remote-id` opened `cmd`, `file`
   and `forward` sessions and the adapter connected through an AweSun forward
   tunnel. Pass 1 ran Windows-MCP 0.8.5 from the unpinned `uvx windows-mcp
@@ -302,12 +304,40 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   were exposed). The bootstrap `-Mode Check` run exposed a Check-mode crash
   when `schtasks` reported the absent task; the missing-task case is now
   handled, and the live Check completed with `ready: false`. `-Mode Install`
-  remains unvalidated. In pass 2, AweSun refused a `localhost:8000` forward
+  was not yet exercised in that pass. In pass 2, AweSun refused a
+  `localhost:8000` forward
   with `exec ... failed` while the server was listening and while
   `localhost:8001` and `localhost:9000` configured; fresh forward sessions and
   a local daemon restart did not clear it. A temporary Windows TCP relay from
-  8001 to 8000 reached the 0.9.1 engine. The cause of the port-8000 refusal is
-  unconfirmed.
+  8001 to 8000 reached the 0.9.1 engine. The later managed pass traced the
+  refusals to stale AweSun forward entries and used a fresh equivalent loopback
+  name.
+- **Managed Windows-MCP install and validation (2026-12-21, pass 3)**: the
+  manual `uvx` server was stopped and `prepare` returned `install_required`.
+  The first helper-launched Install exposed a Windows PowerShell 5.1 hazard:
+  an informational `uv python install` stderr message aborted `-Mode Install`
+  under `ErrorActionPreference = Stop`. Native-call capture was fixed and the
+  rerun succeeded: Check returned `ready:true` with the pinned 0.9.1 uv tool
+  install, `windows-mcp.exe`, canonical config, auth key, the user
+  `windows-mcp-server` ONLOGON task, listening loopback port, interactive
+  session and telemetry opt-out. The helper then hit AweSun's stale forward
+  entries for `localhost` and for a previously used `localhost.`; an
+  authenticated tunnel configured manually on the equivalent `localhost.` name
+  reached the managed server. The adapter reported `ready:true` with
+  `ControlStatus`, without `PowerShell`/`Registry`, and a read-only `Snapshot`
+  succeeded. The helper now falls back from `localhost` to `localhost.`; if
+  both are stale on this target, the remote AweSun forward state still needs a
+  reset. Reboot/logoff persistence was not exercised live. The managed task and
+  the helper's active sessions/tunnel were left running for follow-up.
+- **Verification (2026-12-21, remote-Windows bootstrap)**: Python
+  `ruff format --check` and `ruff check` passed for the helper, adapter and
+  tests; 18 adapter tests and 10 bootstrap-helper tests passed;
+  `bootstrap.ps1` parsed under PowerShell 7.7.1 and its Check/Install paths ran
+  live, including the initial native-stderr install failure and the successful
+  rerun; `just fmt` and `just check` passed (docs gate, frontend check/build and
+  23 tests, strict clippy, cargo audit/deny, and 56 backend tests plus the CLI
+  smoke test). The Python adapter/helper tests are not wired into `just check`
+  and were run explicitly.
 - **Verification (2026-12-21, first feedback-loop layer)**: `just verify` and
   `just check` passed on Linux (23 frontend tests including the new key-bridge
   race cases, 56 backend tests plus the CLI smoke test, strict Rust clippy,
@@ -525,20 +555,19 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   manual testing. The in-VM environment may report the precision touchpad as
   unavailable; keyboard layer, synthesized buttons and focus/hook behavior
   remain testable, while the physical touchpad toggle may still need hardware.
-- **Remote Windows Windows-MCP validation (engine path validated, managed
-  profile open, 2026-12-21)**: the earlier AweSun MCP route stays parked; no
-  global DSH MCP entry was installed and the official Linux GUI client was not
-  installed. The bound-device path works: `cmd`, `file` and `forward` open with
-  `--remote-id` and the host access password, the adapter returned a read-only
-  Windows-MCP `Snapshot`, and `awesun-cli config clean-cache` resolves a stale
-  offline display. The first live engine was 0.8.5 on Python 3.13.9 from
-  unpinned `uvx`, missing `ControlStatus`. After uv's default Python was raised
-  to 3.14, a manual 0.9.1 instance passed the adapter `doctor` and served
-  `ControlStatus` plus `Snapshot`, but its manual profile lacks the bootstrap
-  config/auth/task and tool exclusions. Next: decide whether to approve the
-  bootstrap `-Mode Install`, get a clean `localhost:8000` forward again, run
-  bootstrap Check to `ready: true`, then test a controlled action. Windows-Use
-  remains excluded because it embeds another LLM agent.
+- **Remote Windows-MCP validation (managed profile validated,
+  2026-12-21)**: the earlier AweSun MCP route stays parked; no global DSH MCP
+  entry was installed and the official Linux GUI client was not installed. The
+  bound-device path works and the approved managed install has now been run
+  live through the helper: Check and adapter `doctor` both reported
+  `ready:true`, `ControlStatus` and a read-only `Snapshot` succeeded, and the
+  managed config was authenticated with its task installed and telemetry opted
+  out. The generic preflight/prepare/install helper is the supported path.
+  Remaining: reset the reference target's AweSun forward state (the `localhost`
+  and `localhost.` targets were already rejected there); validate the ONLOGON
+  task across logoff/reboot; run a controlled action; and cover Windows 10,
+  non-admin and non-English targets. Windows-Use remains excluded because it
+  embeds another LLM agent.
 - **No full engine stop**: `Backend::shutdown` turns the touchpad off and stops
   the watchdog, but kanata's hook threads live until process exit. The Tauri
   Quit path exits immediately after shutdown. If library users need to stay
@@ -736,8 +765,11 @@ change.
   MIT-licensed skill, not a vendor mirror. Do not overwrite it by recopying
   upstream. Maintain `UPSTREAM.md`, preserve the project's `SKILL.md`,
   `README.md`, `references/`, `windows/requirements.json`,
-  `windows/bootstrap.ps1` and `scripts/remote_windows.py`, and merge upstream
-  reference updates deliberately; keep `LICENSE` and its copyright notice.
+  `windows/bootstrap.ps1`, `scripts/bootstrap_remote_windows.py`,
+  `scripts/remote_windows.py` and `tests/`, and merge upstream reference
+  updates deliberately; keep `LICENSE` and its copyright notice. Keep the
+  skill generic; `enable-touchpad`-specific remote testing requirements live
+  in `AGENTS.md` §8.
   Never add account names, device IDs, passwords, codes or auth keys to the
   skill; the CLI keeps login state outside the repository. The CLI daemon is
   optional and should be stopped after a headless session
@@ -759,7 +791,10 @@ change.
 - AweSun forward to Windows-MCP port 8000 worked with target address
   `localhost` in the first live session; `127.0.0.1:8000` failed with an
   `exec` error even though Windows-MCP bound `127.0.0.1:8000`. Use `localhost`
-  in the forward channel and `127.0.0.1:<local_port>` for the Linux adapter.
+  then `localhost.` in the forward channel and `127.0.0.1:<local_port>` for the
+  Linux adapter. Stale AweSun forward entries can reject an address across
+  session/daemon restarts; if both names fail, reset remote forward state
+  rather than inventing more aliases.
 - Bare `uvx windows-mcp serve` may select uv's Python 3.13 and resolve
   Windows-MCP 0.8.5 (missing `ControlStatus`). Use the bootstrap or
   `uvx --python 3.14 --from windows-mcp==0.9.1 ...`; a manual uvx instance also
@@ -767,9 +802,13 @@ change.
 - `awesun-cli session exec` showed hangs or lost output with large or slow
   commands (`tasklist`, `netstat`, long PowerShell). Prefer short commands or
   scripts that write results to files and download those through a `file`
-  session; reconnect the `cmd` session after a timeout. File transfers are
-  async and a local directory upload lands as a named subdirectory under the
-  remote parent.
+  session; reconnect the `cmd` session after a timeout. A fresh session can
+  report connected before `session exec` is ready, and a displayed `FAIL` can
+  still come with exit code 0. File-transfer state is unreliable for downloads
+  (`finished` can precede bytes; `wait` can follow a complete file); download
+  consumers must verify the local file rather than trust the state alone.
+  Uploads are async, and a local directory upload lands as a named subdirectory
+  under the remote parent.
 - Install the exit-guard hook after kanata's hook (LL hooks run newest-first).
   A dedicated installer thread waits 500 ms after engine readiness before
   installing it, while the layer supervisor starts immediately. kanata

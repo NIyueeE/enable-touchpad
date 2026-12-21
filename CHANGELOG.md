@@ -68,13 +68,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `-Mode Check` / `-Mode Install` bootstrap (uv-managed Python 3.14, user-level
   ONLOGON task, canonical transport/auth/tool config), and a local MCP adapter
   with `doctor`, `tools` and `call` for the AweSun-forwarded Windows-MCP
-  endpoint. The AweSun GUI client remains the remote transport and WebView2 is
-  required by the Tauri test build. The adapter has offline unit and mock-MCP
-  integration tests. Live sessions reached Windows-MCP 0.8.5 (missing
-  `ControlStatus`) and a manually started 0.9.1 instance (adapter `doctor`
-  ready, `ControlStatus` and a `Snapshot` returned); the managed bootstrap
-  profile is still pending. DSH discovers the renamed skill from the
-  repository root without a profile change.
+  endpoint. A Linux-side `scripts/bootstrap_remote_windows.py` helper now owns
+  preflight, session reuse, file staging, Check capture, forward selection and
+  a non-secret state file; the adapter can read that state. The AweSun GUI
+  client remains the remote transport. Live sessions reached Windows-MCP 0.8.5
+  (missing `ControlStatus`), a manual 0.9.1 instance, and finally the managed
+  install: Check reported `ready: true` with pinned 0.9.1, auth config, ONLOGON
+  task and telemetry opt-out, and the adapter reported `ready: true` with
+  `ControlStatus` and a read-only `Snapshot` succeeding. DSH discovers the
+  renamed skill from the repository root without a profile change.
 
 ### Changed
 
@@ -87,6 +89,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   resolve 0.8.5 and drop `ControlStatus`, and keep `session exec` output small
   or file-based. The adapter's missing-tool hint points at this Python/package
   mismatch.
+- **Generic remote-Windows skill** — keep the entry point and references
+  project-neutral by moving `enable-touchpad`-specific requirements
+  (WebView2, focused-WebView2 trace and hook constraints) into `AGENTS.md`,
+  replacing the first-run narrative with a preflight/prepare/install/verify
+  contract, and moving live observations into `references/field-notes.md`.
 - **Tap/hold `CapsLock`** — a quick tap toggles Caps Lock; holding past
   `hold_delay_ms` opens the mouse layer where the three configured keys emit
   left, middle and right clicks. The switch is back and persisted as
@@ -143,6 +150,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fresh Windows host produced a stack trace instead of its JSON status. The
   task probe now handles a missing task as `false`; a live run on Windows 11
   completed with `ready: false` and the expected dependency details.
+- **Windows-MCP bootstrap install and live helper plumbing** — a PowerShell
+  native stderr message (`uv python install`: “Python 3.14 is already
+  installed”) aborted the first live `-Mode Install` under
+  `$ErrorActionPreference = "Stop"`; native calls now capture output without
+  terminating. The Linux helper also confirms fresh sessions before using
+  them, retries transient `session exec` failures, waits for actual download
+  bytes instead of trusting AweSun's `finished`/`wait` state, and falls back
+  from `localhost` to `localhost.` when AweSun has stale forward entries.
+  The rerun installed the pinned engine, task, config and exclusions, and
+  passed Check and adapter `doctor` with `ControlStatus` plus `Snapshot`.
 - **Lost focused-fallback key-ups** — while the settings page was driving a
   click key, the page stopped forwarding its key-up if the backend layer
   status cleared, the saved binding changed, or focus/local state reset

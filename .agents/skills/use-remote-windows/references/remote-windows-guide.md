@@ -1,9 +1,10 @@
 # Remote Windows guide
 
-This guide covers preparing and connecting a Windows target for the project's
-Computer Use profile. Windows-MCP is a hard dependency for the UIA/action engine
-and AweSun is the hard dependency for transport. See `windows-mcp.md` for the
-engine version, bootstrap details, authentication and failure matrix.
+This guide is the manual fallback and action-loop reference. The canonical
+bootstrap path is the helper in `SKILL.md`. Windows-MCP is a hard dependency
+for the UIA/action engine and AweSun is the hard dependency for transport. See
+`windows-mcp.md` for the engine version, bootstrap details, authentication and
+failure matrix.
 
 ## 1. What runs where
 
@@ -14,7 +15,7 @@ engine version, bootstrap details, authentication and failure matrix.
 | Linux DSH container | DSH agent | Reads structured state, chooses actions, verifies results |
 | Windows target | AweSun GUI client | Remote-control endpoint in the tray |
 | Windows target | Windows-MCP 0.9.1 (Python 3.14+) | Required UIA/snapshot, action and screenshot engine |
-| Windows target | Test app (for example `enable-touchpad.exe`) | Target of the test loop |
+| Windows target | Target application | The app under test |
 
 The AweSun `desktop` session is a remote video and injected-input stream. It
 has no UI Automation tree. UIA and interactive element labels come from
@@ -30,8 +31,6 @@ Before testing, the target must have:
   sessions and Windows session 0 are invalid.
 - Windows-MCP installed at the pinned version with its Python 3.14+ runtime
   managed by uv. `windows/bootstrap.ps1 -Mode Check` must report `ready: true`.
-- WebView2 Runtime for the `enable-touchpad` Tauri build (Windows 11 normally
-  includes it).
 - The latest test build available for upload. Upload it through an AweSun
   `file` session; no manual browser download is needed on the target.
 
@@ -106,16 +105,10 @@ the `cmd` and `forward` rows require the bound-device path.
    ```
 
    Read the assigned **local port** from the returned table. Do not assume it
-   is 8000; AweSun assigns it dynamically. In the first live validation,
-   forwarding to `127.0.0.1:8000` failed with an `exec` error, while
-   `localhost:8000` worked on the same port.
-
-   A later live session saw the same `exec` error for `localhost:8000` while
-   Windows-MCP was listening, but `localhost:8001` and `localhost:9000`
-   configured. Disconnecting/reconnecting the forward session and restarting
-   the local daemon did not clear it, and a temporary Windows relay from 8001
-   to 8000 reached the engine. Treat this as an AweSun forward-state issue,
-   not proof that the engine is down.
+   is 8000; AweSun assigns it dynamically. Use `localhost` as the target
+   address. Observed target/channel quirks and recovery notes are in
+   `field-notes.md`; the helper tries the equivalent `localhost.` fallback, and
+   a forward error is not proof that the engine is down.
 
 5. Copy the Windows config to a private local file without printing its
    content (the config contains `server.auth_key`), or transfer it with an
@@ -134,6 +127,8 @@ the `cmd` and `forward` rows require the bound-device path.
    and the required tools. The bootstrap Check separately verifies the pinned
    Windows-MCP package version. If it is false, stop and fix the dependency.
    Do not downgrade to a screenshot-only flow and call the task complete.
+   When the bootstrap helper has produced a state file, the adapter can instead
+   be run with `--state-file`.
 
 ## 5. UIA-first loop
 
@@ -158,9 +153,7 @@ visual. The adapter saves image content to local files and returns paths.
    directly. `Type` may use UIA value patterns internally for field readback or
    clearing. Record the actual tools used.
 4. **Verify:** call `Snapshot` again or `WaitFor` with a condition, and read the
-   application trace when one exists. For `enable-touchpad`, read
-   `%APPDATA%\enable-touchpad\enable-touchpad-webview.ndjson` after actions
-   involving focused-WebView2 fallback behavior.
+   application trace when the consuming project's `AGENTS.md` defines one.
 5. **Close:** disconnect the `cmd`, `file` and `forward` sessions and run
    `awesun-cli stop-daemon`. Windows-MCP stays installed and running because it
    is the required engine; remove it only if the user asks.
@@ -176,42 +169,17 @@ visual. The adapter saves image content to local files and returns paths.
   is a bearer token; copy it through a private file.
 - UIPI can block control of higher-integrity windows. Do not auto-elevate;
   report the block.
-- Windows-MCP actions are injected input. The project's exit guard rejects
-  `LLKHF_INJECTED`; low-level CapsLock, hook and precision-touchpad validation
-  still requires a virtual USB HID (for example QEMU) or real hardware.
+- Windows-MCP actions are injected input. Applications that filter injected
+  events need virtual hardware (for example a USB HID) or real input for that
+  validation; see the consuming project's `AGENTS.md` for application-specific
+  constraints.
 - WebView2 may expose a sparse UIA tree. Use targeted `Snapshot` regions and
   the application's own trace; add a test-only CDP observer later if needed.
 - If the `cmd` session is not on the interactive desktop or the MCP tool checks
   fail, stop and report the gate rather than silently switching to visual
   guesswork.
 
-## 7. Field notes from the live validations
+## 7. Environment observations
 
-- With `awesun-cli` 1.0.9 and AweSun Windows client 16.8.0.34767, `--fastcode`
-  produced `session connect type must be one of: desktop, file` for `cmd` and
-  `forward`. `--remote-id` with the host access password accepted both.
-- `awesun-cli config clean-cache` resolved a stale offline state while the
-  Windows machine was online.
-- A server started by bare `uvx windows-mcp serve` used uv's Python 3.13.9 and
-  resolved Windows-MCP 0.8.5 (`windows_mcp-0.8.5.dist-info` in the uv cache).
-  It exposed the expected core tools but lacked `ControlStatus`, so the
-  adapter correctly reported `ready: false`. Pinning Python 3.14 and 0.9.1 is
-  required.
-- After uv's default Python was raised to 3.14, a bare `uvx` instance resolved
-  Windows-MCP 0.9.1 and passed the adapter's `doctor` (`ready: true`), exposing
-  `ControlStatus` and returning a read-only `Snapshot`. It remained a manual
-  diagnostic instance: no auth key, config, ONLOGON task or default tool
-  exclusions. The bootstrap Check, after fixing its missing-task crash,
-  correctly reported `ready: false`.
-- In the first pass, forwarding the Windows-MCP port required the target
-  address `localhost`; `127.0.0.1:8000` failed although the server bound that
-  address. In the second pass, `localhost:8000` itself failed with the same
-  `exec` error while `localhost:8001` and `localhost:9000` configured. A
-  temporary Windows relay bridged the working 8001 channel to port 8000.
-- `session exec` can block or lose output for large or long-running commands
-  (`tasklist`, `netstat`, long PowerShell probes). Use short commands, write
-  structured diagnostics to files, and pull those files through a `file`
-  session. If a command times out and the session stops responding, disconnect
-  and reconnect it. File transfers are asynchronous: poll to `finished` before
-  running an uploaded script, and expect a local directory upload to appear as
-  a named subdirectory under the remote parent path.
+See `field-notes.md` for observed AweSun/Windows-MCP version behavior, session
+and file-transfer limits, forward-state quirks and live validation history.

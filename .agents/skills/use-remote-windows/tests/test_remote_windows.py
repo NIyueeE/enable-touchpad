@@ -154,6 +154,85 @@ class AdapterUnitTests(unittest.TestCase):
                     adapter.resolve_auth(args), ("config-secret", "config")
                 )
 
+    def test_state_file_supplies_endpoint_and_auth(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            state_path = Path(temp_dir) / "state.json"
+            config_path = Path(temp_dir) / "windows-mcp.toml"
+            config_path.write_text(
+                '[server]\nauth_key = "state-secret"\n', encoding="utf-8"
+            )
+            state_path.write_text(
+                json.dumps(
+                    {
+                        "mcp_url": "http://127.0.0.1:43210/mcp/",
+                        "auth_key_config": str(config_path),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            args = argparse.Namespace(
+                state_file=str(state_path),
+                url=None,
+                auth_key_file=None,
+                auth_key_config=None,
+                allow_non_loopback=False,
+            )
+            with patch.dict(
+                os.environ,
+                {
+                    adapter.URL_ENV: "",
+                    adapter.AUTH_ENV: "",
+                    adapter.AUTH_FILE_ENV: "",
+                    adapter.AUTH_CONFIG_ENV: "",
+                    adapter.STATE_ENV: "",
+                },
+                clear=False,
+            ):
+                self.assertEqual(
+                    adapter.resolve_endpoint(args),
+                    "http://127.0.0.1:43210/mcp/",
+                )
+                self.assertEqual(adapter.resolve_auth(args), ("state-secret", "config"))
+
+    def test_explicit_endpoint_does_not_mix_in_state_auth(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            state_path = Path(temp_dir) / "state.json"
+            config_path = Path(temp_dir) / "windows-mcp.toml"
+            config_path.write_text(
+                '[server]\nauth_key = "state-secret"\n', encoding="utf-8"
+            )
+            state_path.write_text(
+                json.dumps({"auth_key_config": str(config_path)}), encoding="utf-8"
+            )
+            args = argparse.Namespace(
+                state_file=str(state_path),
+                url="http://127.0.0.1:43210/mcp/",
+                auth_key_file=None,
+                auth_key_config=None,
+                allow_non_loopback=False,
+            )
+            with patch.dict(
+                os.environ,
+                {
+                    adapter.AUTH_ENV: "",
+                    adapter.AUTH_FILE_ENV: "",
+                    adapter.AUTH_CONFIG_ENV: "",
+                },
+                clear=False,
+            ):
+                self.assertEqual(adapter.resolve_auth(args), (None, "none"))
+
+    def test_missing_explicit_state_file_is_an_error(self) -> None:
+        args = argparse.Namespace(
+            state_file="/definitely/not/a/state.json",
+            url=None,
+            auth_key_file=None,
+            auth_key_config=None,
+            allow_non_loopback=False,
+        )
+        with self.assertRaises(adapter.AdapterError):
+            adapter.resolve_endpoint(args)
+
     def test_parse_arguments_requires_object(self) -> None:
         self.assertEqual(adapter._parse_arguments('{"a": 1}'), {"a": 1})
         for value in ("[]", "not-json"):
@@ -316,6 +395,48 @@ class AdapterIntegrationTests(unittest.TestCase):
         self.assertEqual(exit_code, 0)
         self.assertTrue(payload["ready"])
         self.assertTrue(payload["windows_mcp"]["connected"])
+
+    def test_cli_doctor_uses_state_file(self) -> None:
+        fake_awesun = {
+            "ok": True,
+            "cli": "/usr/local/bin/awesun-cli",
+            "logged_in": True,
+            "sessions": [],
+            "error": None,
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            state_path = Path(temp_dir) / "state.json"
+            state_path.write_text(
+                json.dumps(
+                    {
+                        "mcp_url": self.endpoint,
+                        "auth_key_config": str(self.config_path),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            stdout = io.StringIO()
+            with (
+                patch.object(adapter, "check_awesun", return_value=fake_awesun),
+                patch.dict(
+                    os.environ,
+                    {
+                        adapter.URL_ENV: "",
+                        adapter.AUTH_ENV: "",
+                        adapter.AUTH_FILE_ENV: "",
+                        adapter.AUTH_CONFIG_ENV: "",
+                        adapter.STATE_ENV: "",
+                    },
+                    clear=False,
+                ),
+                contextlib.redirect_stdout(stdout),
+            ):
+                exit_code = adapter.main(["doctor", "--state-file", str(state_path)])
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(exit_code, 0)
+        self.assertTrue(payload["ready"])
+        self.assertTrue(payload["windows_mcp"]["connected"])
+        self.assertNotIn(TEST_AUTH_KEY, stdout.getvalue())
 
     def test_tools_lists_windows_mcp_tools(self) -> None:
         payload = asyncio.run(adapter._tools_payload(self._args()))

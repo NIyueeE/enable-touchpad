@@ -10,7 +10,8 @@
 The AweSun CLI owns the connection and loopback forward. This adapter owns the
 MCP session, the dependency check, and the tool-call result boundary. It never
 stores credentials and only accepts loopback endpoints unless explicitly told
-otherwise.
+otherwise. It can read the bootstrap helper's non-secret state file for the
+endpoint and the path to the private auth config.
 """
 
 from __future__ import annotations
@@ -38,11 +39,12 @@ from mcp.client.streamable_http import create_mcp_http_client, streamable_http_c
 SKILL_ROOT = Path(__file__).resolve().parents[1]
 REQUIREMENTS_PATH = SKILL_ROOT / "windows" / "requirements.json"
 CLIENT_NAME = "use-remote-windows"
-CLIENT_VERSION = "0.2.0"
+CLIENT_VERSION = "0.3.0"
 AUTH_ENV = "WINDOWS_MCP_AUTH_KEY"
 AUTH_FILE_ENV = "WINDOWS_MCP_AUTH_KEY_FILE"
 AUTH_CONFIG_ENV = "WINDOWS_MCP_AUTH_KEY_CONFIG"
 URL_ENV = "WINDOWS_MCP_URL"
+STATE_ENV = "WINDOWS_MCP_STATE"
 
 
 class AdapterError(RuntimeError):
@@ -69,6 +71,42 @@ def _is_loopback(hostname: str | None) -> bool:
         return ipaddress.ip_address(hostname).is_loopback
     except ValueError:
         return False
+
+
+def default_state_path() -> Path:
+    override = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(override).expanduser() if override else Path.home() / ".config"
+    return base / "use-remote-windows" / "state.json"
+
+
+def _state_path(args: argparse.Namespace) -> Path | None:
+    explicit = getattr(args, "state_file", None)
+    if explicit:
+        path = Path(explicit).expanduser()
+        if not path.is_file():
+            raise AdapterError(f"state file not found: {path}")
+        return path
+    from_env = os.environ.get(STATE_ENV)
+    if from_env:
+        path = Path(from_env).expanduser()
+        if not path.is_file():
+            raise AdapterError(f"state file not found: {path}")
+        return path
+    path = default_state_path()
+    return path if path.is_file() else None
+
+
+def _state(args: argparse.Namespace) -> dict[str, Any]:
+    path = _state_path(args)
+    if path is None:
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise AdapterError(f"cannot read state file {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise AdapterError(f"state file {path} is not a JSON object")
+    return data
 
 
 def normalize_endpoint(raw_url: str, *, allow_non_loopback: bool = False) -> str:
@@ -100,8 +138,10 @@ def normalize_endpoint(raw_url: str, *, allow_non_loopback: bool = False) -> str
 def resolve_endpoint(args: argparse.Namespace) -> str:
     raw_url = getattr(args, "url", None) or os.environ.get(URL_ENV)
     if not raw_url:
+        raw_url = _state(args).get("mcp_url")
+    if not raw_url:
         raise AdapterError(
-            f"no MCP endpoint; pass --url or set {URL_ENV} after opening the AweSun forward session"
+            f"no MCP endpoint; pass --url, set {URL_ENV}, or create the bootstrap state file"
         )
     return normalize_endpoint(
         raw_url, allow_non_loopback=bool(getattr(args, "allow_non_loopback", False))
@@ -137,6 +177,20 @@ def resolve_auth(args: argparse.Namespace) -> tuple[str | None, str]:
     key = os.environ.get(AUTH_ENV, "").strip()
     if key:
         return key, "env"
+    if not (getattr(args, "url", None) or os.environ.get(URL_ENV)):
+        state_config = _state(args).get("auth_key_config")
+        if isinstance(state_config, str) and state_config.strip():
+            try:
+                config = tomllib.loads(
+                    Path(state_config).expanduser().read_text(encoding="utf-8-sig")
+                )
+            except (OSError, tomllib.TOMLDecodeError) as exc:
+                raise AdapterError(f"cannot read auth key config: {exc}") from exc
+            server = config.get("server") if isinstance(config, dict) else None
+            state_key = server.get("auth_key") if isinstance(server, dict) else None
+            if not isinstance(state_key, str) or not state_key.strip():
+                raise AdapterError("auth key config has no server.auth_key")
+            return state_key.strip(), "config"
     return None, "none"
 
 
@@ -459,6 +513,13 @@ def _parse_arguments(raw: str) -> dict[str, Any]:
 def _common_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--url", help=f"Streamable HTTP MCP URL (default: ${URL_ENV})")
+    parser.add_argument(
+        "--state-file",
+        help=(
+            "Bootstrap state file written by bootstrap_remote_windows.py "
+            f"(default: ${STATE_ENV} or ~/.config/use-remote-windows/state.json)"
+        ),
+    )
     parser.add_argument(
         "--auth-key-file",
         help=f"File containing the Windows-MCP bearer token (default: ${AUTH_FILE_ENV})",

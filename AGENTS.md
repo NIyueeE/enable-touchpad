@@ -262,6 +262,24 @@ code-level.**
 - Security reports go through GitHub's private vulnerability reporting
   (SECURITY.md), never public issues.
 
+### Remote Windows testing profile
+
+The generic remote-Windows workflow is the project-owned skill at
+`.agents/skills/use-remote-windows/` (bootstrap helper, Windows-MCP state, UIA
+loop and safety rules). This repository's application profile adds:
+
+- The remote target must run the `enable-touchpad` Tauri test build; WebView2
+  Runtime is required by its form-control UI.
+- Upload test builds through the AweSun `file` session; do not assume a manual
+  browser download on the target.
+- After actions that exercise the focused-WebView2 fallback, read the
+  application trace at
+  `%APPDATA%\enable-touchpad\enable-touchpad-webview.ndjson`.
+- Windows-MCP input is injected input. The project's exit guard filters
+  `LLKHF_INJECTED`; Windows-MCP cannot validate physical `CapsLock`, low-level
+  hook or precision-touchpad behavior. Use a virtual USB HID or real hardware
+  for that validation.
+
 ## 9. Working discipline (daily rules)
 
 - **Stage with eyes open.** Review `git status` and stage selectively

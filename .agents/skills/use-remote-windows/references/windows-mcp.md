@@ -4,6 +4,10 @@ Windows-MCP is the required UIA and action engine for the remote Windows
 Computer Use profile. The AweSun CLI remains the transport; Windows-MCP is not
 an AweSun component and does not replace AweSun.
 
+The canonical Linux-side orchestrator is
+`scripts/bootstrap_remote_windows.py`; see `../SKILL.md`. This reference keeps
+the engine, bootstrap and failure details it wraps.
+
 Pinned dependency metadata lives in `../windows/requirements.json`:
 
 - Windows-MCP **0.9.1** (MIT), Windows 10–11
@@ -75,16 +79,11 @@ uvx --python 3.14 --from windows-mcp==0.9.1 windows-mcp serve \
   --transport streamable-http --host 127.0.0.1 --port 8000
 ```
 
-Bare `uvx windows-mcp serve` is not equivalent. On a live target, uv selected
-Python 3.13.9 and resolved Windows-MCP 0.8.5 (`windows_mcp-0.8.5.dist-info`);
-that release requires only Python 3.12, exposes the core tools, and does not
-have `ControlStatus`, so the adapter's pinned tool check correctly reports
-`ready: false`. A manual uvx instance also has no auth key, tool exclusions or
-persistent task. After the target's uv default Python was raised to 3.14, bare
-`uvx` did resolve Windows-MCP 0.9.1 (`windows_mcp-0.9.1.dist-info`) and the
-adapter `doctor` reported `ready: true`, but the instance still had no auth
-key, tool exclusions or persistent task. Use a manual instance only to
-diagnose, then return to the bootstrap.
+Bare `uvx windows-mcp serve` is not equivalent. It has no auth key, tool
+exclusions or persistent task, and the version it resolves depends on uv's
+Python selection. The adapter's required-tool check catches the common
+`ControlStatus`-missing case. Use a manual instance only to diagnose, then
+return to the bootstrap. The live version history is in `field-notes.md`.
 
 ## Configuration and auth
 
@@ -116,9 +115,10 @@ install -d -m 700 "$HOME/.config/use-remote-windows"
 (umask 077; awesun-cli session exec <cmd_session> "powershell.exe" "-NoProfile" "-Command" 'Get-Content -Raw "$env:USERPROFILE\.windows-mcp\config.toml"' > "$HOME/.config/use-remote-windows/windows-mcp.toml")
 ```
 
-An AweSun `file` session download of that config file works too. The local
-adapter reads `server.auth_key` from this file with `--auth-key-config` (or
-`WINDOWS_MCP_AUTH_KEY_CONFIG`) and never echoes it. If the key is rotated,
+An AweSun `file` session download of that config file works too. The bootstrap
+helper performs that transfer and saves the result privately; the adapter
+reads `server.auth_key` from the file via the state file, `--auth-key-config`
+or `WINDOWS_MCP_AUTH_KEY_CONFIG` and never echoes it. If the key is rotated,
 restart Windows-MCP and refresh the local copy.
 
 ## Transport and authentication
@@ -137,17 +137,13 @@ bearer token is sent as `Authorization: Bearer <key>`. TLS is not needed on the
 loopback hop through the AweSun tunnel; do not expose this server on a LAN
 interface.
 
-Use `localhost` as the remote target address. In the first live validation,
-`127.0.0.1:8000` failed with `failed to set forward config: exec ... failed`
-while `localhost:8000` succeeded; Windows-MCP itself was still bound to
-`127.0.0.1:8000`. The adapter's local endpoint remains `127.0.0.1:<local_port>`.
-
-In a later live session `localhost:8000` failed with the same `exec` error
-while Windows-MCP was listening, but `localhost:8001` and `localhost:9000`
-configured. Disconnecting and reconnecting the forward session, and restarting
-the local AweSun daemon, did not clear it. A temporary Windows TCP relay from
-8001 to 8000 reached the engine for validation. Treat this as an AweSun
-forward-state issue, not proof that Windows-MCP is down.
+Use `localhost` as the remote target address; the adapter's local endpoint
+remains `127.0.0.1:<local_port>`. AweSun forward configuration can fail because
+of remote/channel state rather than engine health. See `field-notes.md` for the
+observed target/channel quirks; verify engine state with the adapter rather
+than from the forward error alone. The helper tries `localhost`, then the
+equivalent `localhost.`; if both are rejected, reset the remote AweSun forward
+state rather than accumulating more aliases.
 
 MCP calls each work through `awesun-cli forward`, so the forward session and
 the MCP server must stay alive for the duration of a test. With
@@ -161,7 +157,7 @@ The manifest's required tools include the core observation/action set:
 `Wait`, `WaitFor`, `App`, `Clipboard`, `DisplayInventory`, `FileSystem`,
 `Process` and `ControlStatus`. Windows-MCP 0.9.1 exposes more tools (for
 example `MultiEdit`, `MultiSelect`, `Notification`, `Scrape`, `PowerShell`,
-`Registry`); `PowerShell` and `Registry` are excluded by the project config.
+`Registry`); `PowerShell` and `Registry` are excluded by the managed config.
 
 - **Observation:** call `Snapshot` with `use_vision=false` first. It returns
   desktop/window metadata and the UIA-derived interactive tree. `Screenshot`
@@ -181,9 +177,10 @@ example `MultiEdit`, `MultiSelect`, `Notification`, `Scrape`, `PowerShell`,
   starts control, so unattended runs still work. The user can take back control
   with the documented hotkey. This gate is a safety UX, not an authorization or
   security boundary.
-- **Input limit:** Windows-MCP actions use injected input. They cannot validate
-  the project's low-level hook path; `LLKHF_INJECTED` is filtered by the exit
-  guard. Use virtual USB HID or real hardware for that layer.
+- **Input limit:** Windows-MCP actions use injected input. An application that
+  filters injected input must be validated with virtual hardware or real
+  input; follow the application-specific rules in the consuming project's
+  `AGENTS.md`.
 
 ## Local adapter
 
@@ -191,8 +188,6 @@ The adapter is `scripts/remote_windows.py`. Its PEP 723 metadata pins
 `mcp==2.4.0`; invoke it from the skill base directory with `uv run`.
 
 ```sh
-export WINDOWS_MCP_URL='http://127.0.0.1:<local_port>/mcp/'
-export WINDOWS_MCP_AUTH_KEY_CONFIG="$HOME/.config/use-remote-windows/windows-mcp.toml"
 uv run scripts/remote_windows.py doctor
 uv run scripts/remote_windows.py tools
 uv run scripts/remote_windows.py call Snapshot --args '{"use_vision": false}'
@@ -205,11 +200,14 @@ uv run scripts/remote_windows.py call Snapshot --args '{"use_vision": false}'
 - `tools` prints the MCP tool names and server information.
 - `call` invokes one tool, prints text/structured content as JSON and writes any
   returned images to a local directory (a temporary one by default).
-- `--url` or `WINDOWS_MCP_URL` is required; `--auth-key-config`,
+- By default the adapter reads the bootstrap helper's state file
+  (`~/.config/use-remote-windows/state.json`, or
+  `$WINDOWS_MCP_STATE`/`--state-file`). Without a state file, pass `--url` or
+  `WINDOWS_MCP_URL` and supply the token through `--auth-key-config`,
   `--auth-key-file`, `WINDOWS_MCP_AUTH_KEY_CONFIG`,
-  `WINDOWS_MCP_AUTH_KEY_FILE` or `WINDOWS_MCP_AUTH_KEY` supplies the token.
-- The adapter does not manage AweSun sessions, forward tunnels or device
-  binding. Those remain explicit AweSun CLI operations.
+  `WINDOWS_MCP_AUTH_KEY_FILE` or `WINDOWS_MCP_AUTH_KEY`.
+- The adapter itself does not manage AweSun sessions, forward tunnels or device
+  binding. Use the bootstrap helper for that.
 
 Offline tests:
 
@@ -219,12 +217,8 @@ uv run tests/test_remote_windows.py
 
 The integration tests start a local MCP server in-process, check bearer
 authentication, tool listing, `doctor`, and a `Snapshot` call. They do not test
-the real Windows-MCP package or Windows UIA. Live checks reached 0.8.5 (no
-`ControlStatus`) and a manual 0.9.1 on Python 3.14 (doctor ready,
-`ControlStatus` and `Snapshot` returned). The managed bootstrap profile is
-still unvalidated: live Check on the manual instance correctly returned
-`ready: false` for missing config, auth key and ONLOGON task, and `-Mode
-Install` has not been run.
+the real Windows-MCP package or Windows UIA. See `field-notes.md` for live
+validation history and the current implementation status.
 
 ## Failure matrix
 
@@ -234,8 +228,10 @@ Install` has not been run.
 | connection refused | server not running, wrong port or no forward | run bootstrap Check; recreate the forward session |
 | doctor reports missing `ControlStatus` | bare uvx selected Windows-MCP 0.8.5 with Python 3.13 | pin `--python 3.14 --from windows-mcp==0.9.1`, or run bootstrap |
 | doctor reports other missing tools | wrong server/version or tool filter | compare bootstrap version; rebuild from the pinned manifest |
-| forward config fails with `exec ... failed` | observed for remote target `127.0.0.1:8000` under AweSun CLI 1.0.9 | use the target address `localhost:8000`; verify through the adapter |
+| forward config fails with `exec ... failed` | stale AweSun forward state for that address, or a stale target alias | use the helper (`localhost`, then `localhost.`); if both fail, reset remote forward state |
+| `session exec` returns `FAIL` just after connect | AweSun reports connected before the channel is ready | the helper confirms and retries; disconnect/reconnect the session when doing it manually |
 | bootstrap `ready=false` | uv/package missing, config missing, task missing, port closed or non-interactive session | run `-Mode Install` after approval; verify session id and interactive desktop |
+| Check says `ready=false` while port 8000 listens and the task is absent | a manual `uvx` server holds the port | stop that manual process, rerun `prepare`, then install |
 | tool calls fail in a locked session | no interactive desktop | unlock/log in and keep the session active |
 | access denied (UIPI) | target window higher integrity | do not auto-elevate; report the block |
 | Snapshot hangs or is incomplete | pathological/unsupported app tree | use a bounded region/tool timeout, then Screenshot fallback |

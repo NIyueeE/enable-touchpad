@@ -1,12 +1,11 @@
 # use-remote-windows
 
-Project-local Agent Skill for controlling a remote Windows machine through
-AweSun (`awesun-cli`). It is a private fork of
+Agent Skill for controlling a remote Windows machine through AweSun
+(`awesun-cli`). It is a private fork of
 [`OrayDev/awesun-cli-skill`](https://github.com/OrayDev/awesun-cli-skill)
-v1.0.6 (MIT). The upstream command references and coordinate helper are kept.
-
+v1.0.6 (MIT); the upstream command references and coordinate helper are kept.
 DSH loads it from this repository's `.agents/skills/use-remote-windows/`
-directory; no global profile change is needed.
+directory.
 
 ## Dependency contract
 
@@ -18,123 +17,97 @@ The full Computer Use profile treats these as Windows-side hard dependencies:
 - Python 3.14+, installed and managed by `uv` during bootstrap
 - an unlocked interactive Windows desktop (not a service or session 0)
 
-WebView2 Runtime is required for the `enable-touchpad` Tauri test build.
-Neither the AweSun official `awesun-mcp-server.exe` nor a custom PowerShell
-UIA helper is required. File-transfer-only or command-only work can still use
+The AweSun official `awesun-mcp-server.exe` and a custom PowerShell UIA helper
+are not required. File-transfer-only or command-only work can still use
 `awesun-cli` without Windows-MCP; the UIA-driven workflow refuses to run
-without it.
+without it. Application-specific prerequisites and verification paths belong in
+the consuming repository's `AGENTS.md`.
 
 ## Contents
 
 | Path | Purpose |
 |------|---------|
-| `SKILL.md` | Entry point: dependency contract, first connection, loop, rules |
-| `references/remote-windows-guide.md` | Target preparation and connection procedure |
+| `SKILL.md` | Entry point: bootstrap contract, action loop, hard rules |
+| `scripts/bootstrap_remote_windows.py` | Linux-side preflight/prepare/install helper and state file |
+| `scripts/remote_windows.py` | Local MCP adapter (`doctor`, `tools`, `call`) |
+| `references/remote-windows-guide.md` | Manual connection/UIA procedure and cleanup |
 | `references/windows-mcp.md` | Engine pin, bootstrap, auth, tool policy, failures |
+| `references/field-notes.md` | Environment observations, implementation and validation history |
 | `windows/requirements.json` | Pinned Windows-MCP version, Python version, tools and transport |
 | `windows/bootstrap.ps1` | Windows `-Mode Check` / approved `-Mode Install` bootstrap |
-| `scripts/remote_windows.py` | Local MCP adapter (`doctor`, `tools`, `call`) |
 | `scripts/coordinates.py` | Upstream pixel-to-normalized coordinate helper |
-| `tests/test_remote_windows.py` | Offline adapter tests and mock-MCP integration tests |
+| `tests/` | Offline adapter and helper tests, plus mock-MCP integration tests |
 | `references/*-guide.md` | Upstream `awesun-cli` scenario references |
 | `UPSTREAM.md` | Upstream repository, base commit and fork changes |
 | `LICENSE` | Upstream MIT license and copyright notice |
 
 ## Quick start
 
-Run the `uv run` commands below from the repository root.
+Run the commands with this skill's directory as the working directory.
 
-1. Verify the Linux-side controller and target access:
+1. Make the host access credential available without putting it in chat or the
+   repository. Either let the user place it in a 0600 file at
+   `~/.config/use-remote-windows/awesun-host-access.key` (or pass
+   `--host-access-file <path>`), or use a credential already saved with
+   `awesun-cli device grant` and add `--use-saved-grant`. A bound device is
+   required; `--fastcode` cannot open the `cmd` and `forward` sessions needed
+   here.
 
-   ```sh
-   awesun-cli login status
-   awesun-cli session ls
-   ```
-
-   Connect to a bound device with `--remote-id` and its host access password.
-   With `awesun-cli` 1.0.9, `--fastcode` permits only `desktop` and `file`;
-   the `cmd` and `forward` sessions needed here require the bound-device path.
-
-2. Upload `windows/requirements.json` and `windows/bootstrap.ps1` to Windows.
-   From an AweSun `cmd` session:
-
-   ```powershell
-   powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\path\to\windows\bootstrap.ps1 -Mode Check
-   ```
-
-3. After explicit approval, provision the pinned engine with `-Mode Install`.
-   It installs `uv`/Python if needed, installs
-   `windows-mcp==0.9.1`, writes the canonical config, registers the
-   Windows-MCP ONLOGON task and starts it.
-
-4. Forward Windows loopback port 8000 with an AweSun `forward` session and note
-   the dynamically assigned local port:
+2. Preflight the target:
 
    ```sh
-   awesun-cli forward config <forward_session_id> \
-     --channels '[{"channel_id":"windows-mcp","address":"localhost","port":8000}]'
+   uv run scripts/bootstrap_remote_windows.py preflight --remote-id <remote-id>
    ```
 
-   Use `localhost` as the remote target address. In the first live test,
-   forwarding `127.0.0.1:8000` failed while `localhost:8000` worked, even though
-   Windows-MCP itself was bound to `127.0.0.1:8000`.
-
-5. Copy `server.auth_key` from Windows-MCP's config into a private local file.
-   The adapter accepts the config directly via `--auth-key-config`.
-
-6. Run the doctor:
+3. Stage the Windows bootstrap, run Check and, when the managed engine is
+   ready, configure the tunnel:
 
    ```sh
-   export WINDOWS_MCP_URL='http://127.0.0.1:<local_port>/mcp/'
-   export WINDOWS_MCP_AUTH_KEY_CONFIG="$HOME/.config/use-remote-windows/windows-mcp.toml"
-   uv run .agents/skills/use-remote-windows/scripts/remote_windows.py doctor
+   uv run scripts/bootstrap_remote_windows.py prepare --remote-id <remote-id>
    ```
 
-7. Call `Snapshot` before using any visual fallback:
+4. Only after the user explicitly approves provisioning, install the managed
+   engine and task:
 
    ```sh
-   uv run .agents/skills/use-remote-windows/scripts/remote_windows.py call Snapshot --args '{"use_vision": false}'
+   uv run scripts/bootstrap_remote_windows.py install --user-approved-install
    ```
 
-The adapter's PEP 723 metadata pins the local MCP client SDK (`mcp==2.4.0`);
-`uv run` resolves it without changing the system Python environment.
+5. Verify the engine and take a read-only observation:
 
-## Field-verified pitfalls
+   ```sh
+   uv run scripts/remote_windows.py doctor
+   uv run scripts/remote_windows.py call Snapshot --args '{"use_vision": false}'
+   ```
 
-- **Stale AweSun cache:** an online device can show offline until
-  `awesun-cli config clean-cache` is run and the device list is queried again.
-- **Fastcode is not enough:** `--fastcode` cannot open `cmd` or `forward` in
-  CLI 1.0.9; use a bound device and host access password.
-- **Forward address:** use `localhost` for the Windows-MCP port forward target
-  as above; `127.0.0.1` failed in the first live test.
-- **Pin the engine:** bare `uvx windows-mcp serve` can pick Python 3.13 and
-  Windows-MCP 0.8.5; that lacks `ControlStatus` and fails the adapter's
-  required-tool check. Even after uv's default became 3.14 and bare uvx
-  resolved 0.9.1, the instance remained diagnostic (no auth, exclusions or
-  persistent task). Use the bootstrap or
-  `uvx --python 3.14 --from windows-mcp==0.9.1 ...`.
-- **`session exec` and file transfer:** avoid large or long-running direct
-  command output; write diagnostics to files and retrieve them with a `file`
-  session. Poll a file transfer to `finished` before using it; uploading a local
-  directory places it as a named subdirectory under the remote path.
+   With a non-default state file, pass `--state-file <path>` to the adapter.
+   Pass the same `--state-file`, `--host-access-file` or `--use-saved-grant`
+   options to later helper commands when not using defaults.
+   The adapter's PEP 723 metadata pins the local MCP client SDK (`mcp==2.4.0`);
+   `uv run` resolves it without changing the system Python environment.
 
-## Local tests
+The helper writes one state file per target at
+`~/.config/use-remote-windows/state.json` by default. It contains session ids,
+the staging files, the Check result, the forward port, the install outcome and
+the private config path, never the host access password or Windows-MCP bearer
+key. Follow its `next_action` field.
+
+## Development
 
 ```sh
-uv run .agents/skills/use-remote-windows/tests/test_remote_windows.py
+uv run tests/test_remote_windows.py
+uv run tests/test_bootstrap_remote_windows.py
 ```
 
-The integration tests start a local MCP server in the test process and exercise
-authentication, tool listing and a `Snapshot` call. They do not replace a live
-Windows validation. A manual Windows-MCP 0.9.1 instance on Python 3.14 has
-passed the adapter's `doctor` (`ready: true`), returned `ControlStatus` and a
-read-only `Snapshot` through AweSun. The bootstrap Check has run live and
-correctly reported `ready: false` for that manual profile because its config,
-auth and ONLOGON task were absent; the `-Mode Install` path is still untested.
+The tests exercise the adapter against an in-process mock MCP server and the
+bootstrap helper against a fake AweSun CLI. They do not replace a live Windows
+validation; see [references/field-notes.md](references/field-notes.md) for the
+current live-test history.
 
 ## Upstream
 
 See `UPSTREAM.md` for the upstream commit and modification record. The
 project-owned files are `SKILL.md`, `README.md`, `UPSTREAM.md`,
 `references/remote-windows-guide.md`, `references/windows-mcp.md`,
-`windows/*` and the remote adapter/test scripts.
+`references/field-notes.md`, `windows/*`, and the helper, adapter and test
+scripts.
