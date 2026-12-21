@@ -263,6 +263,15 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
 - **Docs-only path**: only markdown and `docs/**` take the two-gate shortcut.
   `assets/**` is no longer docs-only because the app uses assets at build and
   runtime.
+- **Project-local AweSun CLI skill**: `.agents/skills/awesun-cli/` vendors
+  `OrayDev/awesun-cli-skill` v1.0.6 (upstream commit `3f54475`, MIT) with its
+  `SKILL.md`, scenario guides, coordinate helper, README and LICENSE. DSH's
+  filesystem skill provider scans `<projectRoot>/.agents/skills`, so the skill
+  appeared in the live catalog without any profile change. It contains only
+  instructions and helper scripts; actual remote control requires the optional
+  global `@aweray/awesun-cli` package and an authenticated CLI account. It is
+  not the native Windows MCP server and no credentials or tokens are stored in
+  the repository.
 - **Verification (2026-12-21, first feedback-loop layer)**: `just verify` and
   `just check` passed on Linux (23 frontend tests including the new key-bridge
   race cases, 56 backend tests plus the CLI smoke test, strict Rust clippy,
@@ -271,7 +280,10 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   passed with `RUSTUP_HOME=/opt/rust/rustup` and `llvm-rc` on PATH after
   building the frontend. No real Windows interaction was available here; the
   page-side bridge and low-level hook behavior still need the interactive
-  Windows rig (see Open threads). No release tag was created.
+  Windows rig (see Open threads). The vendored `awesun-cli` skill was
+  discovered live in the DSH catalog and loaded from the project path; its
+  coordinate helper passed a smoke test, and `just verify`/`just check`
+  remained green after the addition. No release tag was created.
 - **Verification history (earlier passes)**: `just verify` passed (Linux, 2026-12-19;
   16 frontend tests, 46 backend tests plus the CLI smoke test, strict clippy and
   frontend check/build); `just check` passed end to end (fast and heavy hooks);
@@ -477,6 +489,15 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   manual testing. The in-VM environment may report the precision touchpad as
   unavailable; keyboard layer, synthesized buttons and focus/hook behavior
   remain testable, while the physical touchpad toggle may still need hardware.
+- **Remote-control MCP integration (paused 2026-12-21)**: the DSH host is a
+  Linux container, so a Windows stdio command
+  (`C:\Users\...\awesun-mcp-server.exe`) cannot be spawned here and the
+  Windows loopback API (`127.0.0.1:8908`) is unreachable. No global DSH MCP
+  entry was installed. The official Linux GUI client contains MCP support and
+  can fetch a Linux `awesun-mcp-server` helper, but it has not been installed
+  or tested in this headless container (it would need Xvfb plus a QR login).
+  The project currently has the vendored CLI skill only; prefer trying the
+  official Linux GUI client before writing a CLI-to-MCP wrapper.
 - **No full engine stop**: `Backend::shutdown` turns the touchpad off and stops
   the watchdog, but kanata's hook threads live until process exit. The Tauri
   Quit path exits immediately after shutdown. If library users need to stay
@@ -670,6 +691,13 @@ change.
   clears or bindings change; `blur`, disable and unload clear the set. Its
   Vitest suite includes deterministic mixed race sequences. A click key-up for
   a remembered press must never require the current layer/status gate.
+- `.agents/skills/awesun-cli/` is an upstream MIT-licensed skill, not project
+  code: update it by recopying the complete `SKILL.md`, `references/`,
+  `scripts/`, `README.md` and `LICENSE` from `OrayDev/awesun-cli-skill`, and
+  keep the vendored version/commit noted above current. Never add account
+  names, device IDs, codes or tokens to the skill; the CLI keeps login state
+  outside the repository. The CLI daemon is optional and should be stopped
+  after a headless session (`awesun-cli stop-daemon`).
 - Install the exit-guard hook after kanata's hook (LL hooks run newest-first).
   A dedicated installer thread waits 500 ms after engine readiness before
   installing it, while the layer supervisor starts immediately. kanata

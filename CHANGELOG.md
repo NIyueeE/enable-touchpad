@@ -60,6 +60,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   virtual-clock simulator over generated page, hook, focus, layer and timer
   interleavings in the test suite, with shrinking to a small replay and a
   coverage check that holds, clicks and focus handoffs were actually reached.
+- **Project-local AweSun CLI skill** — vendor the MIT-licensed
+  `OrayDev/awesun-cli-skill` v1.0.6 under `.agents/skills/awesun-cli/` with its
+  scenario references, coordinate helper and license. DSH discovers it from
+  the repository root and loads it on demand. It drives the optional headless
+  `awesun-cli` controller (device discovery, sessions, desktop, files,
+  commands and port forwarding), not a native MCP server, and requires an
+  authenticated CLI account.
 
 ### Changed
 
