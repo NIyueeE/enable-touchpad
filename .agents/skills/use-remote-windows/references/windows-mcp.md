@@ -69,6 +69,12 @@ The script does not install AweSun itself. It also does not print the generated
 auth key. The installed server remains running and registered at logon because
 it is a hard dependency; remove it only on the user's request.
 
+The ONLOGON action can detach its `start-server.cmd` process tree while the
+task itself reports ready. In that state `schtasks /End` does not free port
+8000, and `-Mode Install` fails its port-closed check instead of terminating an
+unverified listener. Stop the managed tree after confirming its command line,
+then retry.
+
 ## Manual uvx start (diagnostic only)
 
 The bootstrap is the supported, reproducible deployment. For a temporary
@@ -128,7 +134,7 @@ that port to the Linux host:
 
 ```sh
 awesun-cli forward config <forward_session_id> \
-  --channels '[{"channel_id":"windows-mcp","address":"localhost","port":8000}]'
+  --channels '[{"channel_id":"windows-mcp-01","address":"localhost","port":8000}]'
 ```
 
 Read the dynamically assigned local port from the returned table. The local
@@ -137,11 +143,11 @@ bearer token is sent as `Authorization: Bearer <key>`. TLS is not needed on the
 loopback hop through the AweSun tunnel; do not expose this server on a LAN
 interface.
 
-Use `localhost` as a fresh remote target address; the adapter's local endpoint
-remains `127.0.0.1:<local_port>`. AweSun preserves configured forward entries,
-including across session reconnects. Reconnecting the `forward` session
-restores those entries as local listeners; the helper enumerates
-`awesun-cli`-owned loopback listeners and sends an authenticated MCP
+Use a fresh channel id and `localhost` as a fresh remote target address; the
+adapter's local endpoint remains `127.0.0.1:<local_port>`. AweSun preserves
+configured forward entries, including across session reconnects. Reconnecting
+the `forward` session restores those entries as local listeners; the helper
+enumerates `awesun-cli`-owned loopback listeners and sends an authenticated MCP
 `initialize` probe to each, reusing the working port instead of asking AweSun
 to reconfigure the same target. If none answers, it creates a uniquely named
 channel with `localhost`, then `localhost.`. If both are rejected, reset the
@@ -232,7 +238,7 @@ validation history and the current implementation status.
 | connection refused | server not running, wrong port or no forward | run bootstrap Check; recreate the forward session |
 | doctor reports missing `ControlStatus` | bare uvx selected Windows-MCP 0.8.5 with Python 3.13 | pin `--python 3.14 --from windows-mcp==0.9.1`, or run bootstrap |
 | doctor reports other missing tools | wrong server/version or tool filter | compare bootstrap version; rebuild from the pinned manifest |
-| forward config fails with `exec ... failed` | stale AweSun forward state for that address, or a stale target alias | use the helper (`localhost`, then `localhost.`); if both fail, reset remote forward state |
+| forward config fails with `exec ... failed` | stale AweSun forward state for that channel/address, or the mapping already exists | let the helper probe restored listeners first; if none answers and both `localhost` targets are rejected, reset the remote forward state |
 | `session exec` returns `FAIL` just after connect | AweSun reports connected before the channel is ready | the helper confirms and retries; disconnect/reconnect the session when doing it manually |
 | bootstrap `ready=false` | uv/package missing, config missing, task missing, port closed or non-interactive session | run `-Mode Install` after approval; verify session id and interactive desktop |
 | Check says `ready=false` while port 8000 listens and the task is absent | a manual `uvx` server holds the port | stop that manual process, rerun `prepare`, then install |

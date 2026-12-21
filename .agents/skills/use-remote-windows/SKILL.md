@@ -40,6 +40,22 @@ computer-use profile stops when Windows-MCP is missing or unreachable instead
 of silently degrading to screenshot-only control. Windows-Use and other nested
 LLM agents are out of scope.
 
+## Dependency declarations
+
+The Linux scripts use PEP 723 inline metadata and run with `uv run`; the skill
+has no Python project file or lockfile. `scripts/bootstrap_remote_windows.py`
+and its test are standard-library-only with `requires-python = ">=3.11"`.
+`scripts/remote_windows.py` and its integration test add the exact
+`mcp==2.4.0` dependency. `scripts/coordinates.py` is an upstream
+standard-library helper without a PEP 723 block.
+
+The Windows side is not a PEP 723/`uv run` workflow. `windows/bootstrap.ps1` is
+PowerShell and reads `windows/requirements.json`; it runs
+`uv python install 3.14` and
+`uv tool install --python 3.14 --force windows-mcp==0.9.1`. The persistent
+ONLOGON task starts the installed `windows-mcp.exe`, not `uv run`. Change the
+Windows pin in the manifest, not in a Python script header.
+
 ## Bootstrap contract
 
 ### Inputs to collect once

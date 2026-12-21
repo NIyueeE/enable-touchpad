@@ -4,9 +4,9 @@
 
 | Path | Purpose |
 |------|---------|
-| `.agents/skills/use-remote-windows/` | project-owned Agent Skill forked from `OrayDev/awesun-cli-skill` v1.0.6 (MIT): UIA-first remote-Windows workflow with Windows-MCP as the required engine, plus the upstream `awesun-cli` scenario guides and coordinate helper |
+| `.agents/skills/use-remote-windows/` | project-owned Agent Skill forked from `OrayDev/awesun-cli-skill` v1.0.6 (MIT): UIA-first remote-Windows workflow with Windows-MCP as the required engine, explicit injected-input handoff, plus the upstream `awesun-cli` scenario guides and coordinate helper |
 | `.agents/skills/use-remote-windows/windows/` | pinned Windows-MCP dependency manifest and the Windows `-Mode Check` / `-Mode Install` bootstrap |
-| `.agents/skills/use-remote-windows/scripts/bootstrap_remote_windows.py` | Linux-side preflight/prepare/install helper for AweSun sessions, file staging, forwarding and the bootstrap state file |
+| `.agents/skills/use-remote-windows/scripts/bootstrap_remote_windows.py` | Linux-side preflight/prepare/install helper for AweSun sessions, file staging, restored-forward probing, tunnel creation and the bootstrap state file |
 | `.agents/skills/use-remote-windows/scripts/remote_windows.py` | local MCP adapter for `doctor`, `tools` and `call` against the AweSun-forwarded Windows-MCP endpoint, reading the bootstrap state when present |
 | `.agents/skills/use-remote-windows/references/field-notes.md` | observed environment constraints, implementation status and live validation history |
 | `.agents/skills/use-remote-windows/tests/test_remote_windows.py` | offline adapter unit tests and mock-MCP integration tests |

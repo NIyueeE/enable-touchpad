@@ -266,7 +266,9 @@ code-level.**
 
 The generic remote-Windows workflow is the project-owned skill at
 `.agents/skills/use-remote-windows/` (bootstrap helper, Windows-MCP state, UIA
-loop and safety rules). This repository's application profile adds:
+loop and safety rules). Its Python adapter/helper tests are outside
+`just check`; run both test files explicitly with `uv run` when changing the
+skill (see the skill README). This repository's application profile adds:
 
 - The remote target must run the `enable-touchpad` Tauri test build; WebView2
   Runtime is required by its form-control UI.
