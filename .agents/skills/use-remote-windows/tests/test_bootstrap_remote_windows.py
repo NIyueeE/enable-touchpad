@@ -212,6 +212,15 @@ class BootstrapHelperTests(unittest.TestCase):
         self.env_patch = patch.dict(os.environ, self.env)
         self.env_patch.start()
         self.addCleanup(self.env_patch.stop)
+        self.original_listener_ports = helper._awesun_listener_ports
+        self.listener_patch = patch.object(
+            helper, "_awesun_listener_ports", return_value=[]
+        )
+        self.listener_patch.start()
+        self.addCleanup(self.listener_patch.stop)
+        self.probe_patch = patch.object(helper, "_probe_windows_mcp", return_value=True)
+        self.probe_patch.start()
+        self.addCleanup(self.probe_patch.stop)
 
     def tearDown(self) -> None:
         self.temp.cleanup()
@@ -330,6 +339,20 @@ class BootstrapHelperTests(unittest.TestCase):
         self.assertEqual(payload["forward"]["address"], "localhost.")
         self.assertEqual(payload["forward"]["local_port"], 42424)
 
+    def test_prepare_reuses_restored_forward_listener(self) -> None:
+        with (
+            patch.dict(os.environ, {"FAKE_REJECT_FORWARD": "1"}),
+            patch.object(helper, "_awesun_listener_ports", return_value=[42424]),
+            patch.object(helper, "_probe_windows_mcp", return_value=True) as probe,
+        ):
+            code, payload = self.run_cli(["prepare", *self.common_args()])
+        self.assertEqual(code, 0, payload)
+        self.assertTrue(payload["forward_ready"])
+        self.assertEqual(payload["forward"]["source"], "restored")
+        self.assertEqual(payload["forward"]["local_port"], 42424)
+        self.assertEqual(payload["mcp_url"], "http://127.0.0.1:42424/mcp/")
+        probe.assert_any_call(42424, "fake-auth-secret")
+
     def test_forward_failure_saves_config_and_next_action(self) -> None:
         with patch.dict(os.environ, {"FAKE_REJECT_FORWARD": "1"}):
             code, payload = self.run_cli(["prepare", *self.common_args()])
@@ -341,6 +364,19 @@ class BootstrapHelperTests(unittest.TestCase):
         self.assertTrue(state.get("auth_key_config"))
         self.assertTrue(Path(state["auth_key_config"]).is_file())
         self.assertNotIn("fake-auth-secret", self.state_path.read_text())
+
+    def test_awesun_listener_parser_only_keeps_loopback_cli_listeners(self) -> None:
+        sample = (
+            "LISTEN 0 128 127.0.0.1:42424 0.0.0.0:* "
+            'users:(("awesun-cli",pid=10,fd=1))\n'
+            "LISTEN 0 128 127.0.0.1:42425 0.0.0.0:* "
+            'users:(("python",pid=11,fd=2))\n'
+            "LISTEN 0 128 0.0.0.0:42426 0.0.0.0:* "
+            'users:(("awesun-cli",pid=10,fd=3))'
+        )
+        completed = subprocess.CompletedProcess([], 0, stdout=sample, stderr="")
+        with patch.object(helper.subprocess, "run", return_value=completed):
+            self.assertEqual(self.original_listener_ports(), [42424])
 
     def test_credential_file_mode_and_saved_grant(self) -> None:
         self.host_file.chmod(0o644)

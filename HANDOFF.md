@@ -329,6 +329,19 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   both are stale on this target, the remote AweSun forward state still needs a
   reset. Reboot/logoff persistence was not exercised live. The managed task and
   the helper's active sessions/tunnel were left running for follow-up.
+- **Reconnect restored-forward validation (2026-12-21)**: after the human
+  disconnected every `awesun-cli` session and restarted the Windows-MCP
+  service, preflight passed and `prepare`'s Check reported `ready:true` with
+  Windows-MCP 0.9.1 and `server_listening:true`. `forward config` for both
+  `localhost` and `localhost.` still failed because a new forward session had
+  restored the earlier channel mappings as local `awesun-cli` listeners;
+  reconfiguring those targets is rejected. The helper now enumerates
+  daemon-owned loopback listeners and probes each with an authenticated MCP
+  `initialize`, reusing a working port (`source: restored`) before creating a
+  uniquely named fresh channel. Live `prepare` returned `forward_ready:true`,
+  adapter `doctor` returned `ready:true` with `ControlStatus`, and a read-only
+  `Snapshot` succeeded. No remote AweSun state reset was needed. Helper tests
+  now cover restored-listener reuse and listener filtering.
 - **Verification (2026-12-21, remote-Windows bootstrap)**: Python
   `ruff format --check` and `ruff check` passed for the helper, adapter and
   tests; 18 adapter tests and 10 bootstrap-helper tests passed;
@@ -563,11 +576,9 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   `ready:true`, `ControlStatus` and a read-only `Snapshot` succeeded, and the
   managed config was authenticated with its task installed and telemetry opted
   out. The generic preflight/prepare/install helper is the supported path.
-  Remaining: reset the reference target's AweSun forward state (the `localhost`
-  and `localhost.` targets were already rejected there); validate the ONLOGON
-  task across logoff/reboot; run a controlled action; and cover Windows 10,
-  non-admin and non-English targets. Windows-Use remains excluded because it
-  embeds another LLM agent.
+  Remaining: validate the ONLOGON task across logoff/reboot; run a controlled
+  action; and cover Windows 10, non-admin and non-English targets. Windows-Use
+  remains excluded because it embeds another LLM agent.
 - **No full engine stop**: `Backend::shutdown` turns the touchpad off and stops
   the watchdog, but kanata's hook threads live until process exit. The Tauri
   Quit path exits immediately after shutdown. If library users need to stay
@@ -792,9 +803,11 @@ change.
   `localhost` in the first live session; `127.0.0.1:8000` failed with an
   `exec` error even though Windows-MCP bound `127.0.0.1:8000`. Use `localhost`
   then `localhost.` in the forward channel and `127.0.0.1:<local_port>` for the
-  Linux adapter. Stale AweSun forward entries can reject an address across
-  session/daemon restarts; if both names fail, reset remote forward state
-  rather than inventing more aliases.
+  Linux adapter. Reconnecting a forward session restores prior channel
+  mappings as local listeners, but asking AweSun to reconfigure those targets
+  still fails; the helper probes the daemon-owned listeners before creating a
+  uniquely named channel. If no restored listener answers and both names fail,
+  reset remote forward state rather than inventing more aliases.
 - Bare `uvx windows-mcp serve` may select uv's Python 3.13 and resolve
   Windows-MCP 0.8.5 (missing `ControlStatus`). Use the bootstrap or
   `uvx --python 3.14 --from windows-mcp==0.9.1 ...`; a manual uvx instance also

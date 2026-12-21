@@ -39,7 +39,7 @@ from mcp.client.streamable_http import create_mcp_http_client, streamable_http_c
 SKILL_ROOT = Path(__file__).resolve().parents[1]
 REQUIREMENTS_PATH = SKILL_ROOT / "windows" / "requirements.json"
 CLIENT_NAME = "use-remote-windows"
-CLIENT_VERSION = "0.3.0"
+CLIENT_VERSION = "0.3.1"
 AUTH_ENV = "WINDOWS_MCP_AUTH_KEY"
 AUTH_FILE_ENV = "WINDOWS_MCP_AUTH_KEY_FILE"
 AUTH_CONFIG_ENV = "WINDOWS_MCP_AUTH_KEY_CONFIG"

@@ -14,6 +14,7 @@ install command requires --user-approved-install.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import ntpath
 import os
@@ -33,7 +34,7 @@ REQUIREMENTS_PATH = SKILL_ROOT / "windows" / "requirements.json"
 BOOTSTRAP_PATH = SKILL_ROOT / "windows" / "bootstrap.ps1"
 STATE_ENV = "WINDOWS_MCP_STATE"
 HOST_ACCESS_ENV = "AWESUN_HOST_ACCESS_FILE"
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 
 DEFAULT_STATE_NAME = "state.json"
 DEFAULT_HOST_ACCESS_NAME = "awesun-host-access.key"
@@ -864,18 +865,176 @@ def _download_auth_config(
     return destination
 
 
+def _read_auth_key(config_path: Path) -> str | None:
+    try:
+        parsed = tomllib.loads(config_path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return None
+    server = parsed.get("server") if isinstance(parsed, dict) else None
+    key = server.get("auth_key") if isinstance(server, dict) else None
+    if not isinstance(key, str) or not key.strip():
+        return None
+    return key
+
+
+def _awesun_listener_ports() -> list[int]:
+    try:
+        proc = subprocess.run(
+            ["ss", "-ltnpH"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if proc.returncode != 0:
+        return []
+    ports: set[int] = set()
+    for line in proc.stdout.splitlines():
+        if "awesun-cli" not in line:
+            continue
+        fields = line.split()
+        if len(fields) < 5 or fields[0] != "LISTEN":
+            continue
+        address, _, port_text = fields[3].rpartition(":")
+        if address not in {"127.0.0.1", "[::1]", "localhost"}:
+            continue
+        if port_text.isdigit():
+            ports.add(int(port_text))
+    return sorted(ports)
+
+
+def _is_windows_mcp_initialize(payload: Any) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    result = payload.get("result")
+    if not isinstance(result, dict):
+        return False
+    server = result.get("serverInfo")
+    return isinstance(server, dict) and server.get("name") == "windows-mcp"
+
+
+def _probe_windows_mcp(local_port: int, auth_key: str, *, timeout: float = 1.0) -> bool:
+    body = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": "use-remote-windows-probe", "version": VERSION},
+            },
+        }
+    )
+    conn = http.client.HTTPConnection("127.0.0.1", local_port, timeout=timeout)
+    try:
+        conn.request(
+            "POST",
+            "/mcp",
+            body=body,
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+                "Authorization": f"Bearer {auth_key}",
+            },
+        )
+        response = conn.getresponse()
+        if response.status != 200:
+            return False
+        content_type = (response.getheader("Content-Type") or "").lower()
+        if "text/event-stream" in content_type:
+            for _ in range(64):
+                line = response.readline(65536)
+                if not line:
+                    return False
+                text = line.decode("utf-8", "replace").strip()
+                if not text.startswith("data:"):
+                    continue
+                try:
+                    payload = json.loads(text[5:].strip())
+                except json.JSONDecodeError:
+                    continue
+                return _is_windows_mcp_initialize(payload)
+            return False
+        if "application/json" in content_type:
+            try:
+                payload = json.loads(response.read(65536))
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                return False
+            return _is_windows_mcp_initialize(payload)
+        return False
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        conn.close()
+
+
+def _wait_for_windows_mcp(local_port: int, auth_key: str) -> bool:
+    for attempt in range(4):
+        if attempt:
+            time.sleep(0.25 * attempt)
+        if _probe_windows_mcp(local_port, auth_key):
+            return True
+    return False
+
+
+def _find_restored_forward(
+    state: dict[str, Any],
+    remote_port: int,
+    auth_key: str,
+    ports: list[int] | None = None,
+) -> dict[str, Any] | None:
+    candidates = list(ports) if ports is not None else _awesun_listener_ports()
+    if not candidates:
+        return None
+    existing = state.get("forward")
+    previous_port = existing.get("local_port") if isinstance(existing, dict) else None
+    if isinstance(previous_port, int) and previous_port in candidates:
+        candidates.remove(previous_port)
+        candidates.insert(0, previous_port)
+    for port in candidates:
+        if _probe_windows_mcp(port, auth_key):
+            forward: dict[str, Any] = {
+                "source": "restored",
+                "remote_port": remote_port,
+                "local_port": port,
+                "local_address": "127.0.0.1",
+            }
+            if isinstance(existing, dict):
+                if existing.get("channel_id"):
+                    forward["channel_id"] = existing["channel_id"]
+                if existing.get("address"):
+                    forward["address"] = existing["address"]
+            return forward
+    return None
+
+
 def _configure_forward(
     state: dict[str, Any],
     session_ids: dict[str, str],
     remote_port: int,
 ) -> dict[str, Any]:
-    existing = state.get("forward")
-    if isinstance(existing, dict) and existing.get("local_port"):
-        if not state.get("mcp_url"):
-            state["mcp_url"] = f"http://127.0.0.1:{existing['local_port']}/mcp/"
-        return existing
+    auth_config = state.get("auth_key_config")
+    auth_key = _read_auth_key(Path(auth_config)) if auth_config else None
+    if auth_key is None:
+        raise BootstrapError(
+            "downloaded config has no readable server.auth_key", "fix_config"
+        )
+    listeners = _awesun_listener_ports()
+    restored = _find_restored_forward(state, remote_port, auth_key, listeners)
+    if restored is None and listeners:
+        time.sleep(0.5)
+        restored = _find_restored_forward(
+            state, remote_port, auth_key, _awesun_listener_ports()
+        )
+    if restored is not None:
+        state["forward"] = restored
+        state["mcp_url"] = f"http://127.0.0.1:{restored['local_port']}/mcp/"
+        return restored
 
-    channel = "windows-mcp"
+    channel = f"windows-mcp-{uuid.uuid4().hex[:8]}"
     failures: list[str] = []
     for address in ("localhost", "localhost."):
         channels = json.dumps(
@@ -912,7 +1071,14 @@ def _configure_forward(
         if local_port is None:
             failures.append(f"{address}: {_bounded(combined)}")
             continue
+        if not _wait_for_windows_mcp(local_port, auth_key):
+            raise BootstrapError(
+                f"{address}: configured local port {local_port} did not answer "
+                "as the authenticated Windows-MCP server",
+                "fix_forward",
+            )
         forward = {
+            "source": "configured",
             "channel_id": channel,
             "address": address,
             "remote_port": remote_port,

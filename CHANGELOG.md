@@ -160,6 +160,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from `localhost` to `localhost.` when AweSun has stale forward entries.
   The rerun installed the pinned engine, task, config and exclusions, and
   passed Check and adapter `doctor` with `ControlStatus` plus `Snapshot`.
+- **AweSun forward reuse after reconnect** — reconnecting an AweSun `forward`
+  session restores prior channel mappings as local listeners, while asking
+  AweSun to configure one of those same targets again fails with an `exec`
+  error even when Windows-MCP is healthy. The bootstrap helper now enumerates
+  the AweSun daemon's loopback listeners and probes them for an authenticated
+  Windows-MCP `initialize` response before creating a new forward, so a
+  disconnected tunnel can be recovered without accumulating aliases. Fresh
+  channels use unique ids to avoid stale channel-name collisions.
 - **Lost focused-fallback key-ups** — while the settings page was driving a
   click key, the page stopped forwarding its key-up if the backend layer
   status cleared, the saved binding changed, or focus/local state reset

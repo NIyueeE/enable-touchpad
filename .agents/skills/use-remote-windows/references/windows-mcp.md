@@ -137,13 +137,17 @@ bearer token is sent as `Authorization: Bearer <key>`. TLS is not needed on the
 loopback hop through the AweSun tunnel; do not expose this server on a LAN
 interface.
 
-Use `localhost` as the remote target address; the adapter's local endpoint
-remains `127.0.0.1:<local_port>`. AweSun forward configuration can fail because
-of remote/channel state rather than engine health. See `field-notes.md` for the
-observed target/channel quirks; verify engine state with the adapter rather
-than from the forward error alone. The helper tries `localhost`, then the
-equivalent `localhost.`; if both are rejected, reset the remote AweSun forward
-state rather than accumulating more aliases.
+Use `localhost` as a fresh remote target address; the adapter's local endpoint
+remains `127.0.0.1:<local_port>`. AweSun preserves configured forward entries,
+including across session reconnects. Reconnecting the `forward` session
+restores those entries as local listeners; the helper enumerates
+`awesun-cli`-owned loopback listeners and sends an authenticated MCP
+`initialize` probe to each, reusing the working port instead of asking AweSun
+to reconfigure the same target. If none answers, it creates a uniquely named
+channel with `localhost`, then `localhost.`. If both are rejected, reset the
+remote AweSun forward state rather than accumulating more aliases. Forward
+configuration can fail because of this state rather than engine health; verify
+engine state with the adapter rather than from the forward error alone.
 
 MCP calls each work through `awesun-cli forward`, so the forward session and
 the MCP server must stay alive for the duration of a test. With

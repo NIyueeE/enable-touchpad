@@ -101,14 +101,18 @@ the `cmd` and `forward` rows require the bound-device path.
 
    ```sh
    awesun-cli forward config <forward_session_id> \
-     --channels '[{"channel_id":"windows-mcp","address":"localhost","port":8000}]'
+     --channels '[{"channel_id":"windows-mcp-01","address":"localhost","port":8000}]'
    ```
 
    Read the assigned **local port** from the returned table. Do not assume it
    is 8000; AweSun assigns it dynamically. Use `localhost` as the target
    address. Observed target/channel quirks and recovery notes are in
    `field-notes.md`; the helper tries the equivalent `localhost.` fallback, and
-   a forward error is not proof that the engine is down.
+   a forward error is not proof that the engine is down. Reconnecting a forward
+   session can restore prior channel mappings as local listeners; prefer
+   probing those before configuring a new channel, and use a fresh channel id
+   for a genuinely new mapping. The helper automates this restored-listener
+   check.
 
 5. Copy the Windows config to a private local file without printing its
    content (the config contains `server.auth_key`), or transfer it with an

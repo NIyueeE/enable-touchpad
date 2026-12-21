@@ -84,6 +84,15 @@ Validation status:
   engine (`doctor ready: true`). The helper tries `localhost`, then
   `localhost.`. If both are rejected, remote AweSun forward state needs a
   reset; accumulating more aliases is not a general fix.
+- **Reconnects restore existing forward listeners.** After all sessions were
+  disconnected, a new forward session automatically recreated local
+  `127.0.0.1` listeners for the account's previous channel mappings. Calling
+  `forward config` for one of those targets still failed because the mapping
+  already existed. The helper now enumerates `awesun-cli`-owned loopback
+  listeners and probes each for an authenticated Windows-MCP `initialize`
+  response before creating a new channel. This reuses a restored tunnel
+  without adding another mapping; fresh mappings use a unique channel id so
+  stale channel names cannot block them.
 - **`session exec` output must be parsed for CLI status.** The command can
   return exit code 0 while the displayed status is `FAIL`. The helper checks
   the `STATUS MESSAGE` result and retries transient failures.

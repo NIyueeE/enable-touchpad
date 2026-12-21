@@ -1,7 +1,7 @@
 ---
 name: use-remote-windows
 description: "通过 AweSun(向日葵) 远程操作 Windows 的通用工作流：设备预检、Windows-MCP bootstrap、UIA 快照、结构化动作与验证。适用于远程 Windows 控制、Windows 应用测试、UI 自动化和远程测试机管理。"
-version: "0.3.0"
+version: "0.3.1"
 ---
 
 # Use Remote Windows
@@ -98,11 +98,16 @@ session. It uploads `windows/requirements.json` and `windows/bootstrap.ps1` to
 a private Windows temp directory, runs `bootstrap.ps1 -Mode Check` with its
 JSON redirected to a file, and fetches that file through the `file` session.
 When Check is ready, it also transfers the private Windows-MCP config and
-configures the forward. It saves the outcome in the state file. Follow its
-returned `next_action` rather than inferring progress from a generic `doctor`
-result. The forward target tries `localhost`, then the equivalent `localhost.`
-when AweSun has a stale mapping. If both are rejected, stop and reset the
-remote AweSun forward state rather than accumulating more sessions or aliases.
+sets up the forward. AweSun restores previously configured channel mappings
+when it reconnects the forward session; the helper enumerates the daemon's
+loopback listeners and probes them for an authenticated Windows-MCP response,
+reusing a working mapping before attempting to configure a fresh one. It saves
+the outcome in the state file. Follow its returned `next_action` rather than
+inferring progress from a generic `doctor` result. A fresh forward target tries
+`localhost`, then the equivalent `localhost.` when AweSun has a stale mapping.
+If no restored listener answers and both fresh targets are rejected, stop and
+reset the remote AweSun forward state rather than accumulating more sessions or
+aliases.
 
 If Check is `ready: false` because the managed config, auth key or ONLOGON task
 is absent, that is a clean target rather than an engine failure. Ask the user
@@ -166,9 +171,12 @@ rules and cleanup.
 - Never print, copy into the repository, or request in chat a host access
   password, bearer key or other secret. Use 0600 files; the helper handles
   them without echoing.
-- Use `localhost`, then `localhost.`, as the AweSun forward target addresses. A
-  forward error is not proof that Windows-MCP is down; if both are rejected,
-  reset the remote AweSun forward state instead of trying more aliases.
+- Use `localhost`, then `localhost.`, as fresh AweSun forward target addresses.
+  A forward error is not proof that Windows-MCP is down. Reconnected forward
+  sessions can restore existing channels, so let the helper find a working
+  authenticated loopback listener before configuring a new channel; if no
+  restored listener answers and both fresh targets are rejected, reset the
+  remote AweSun forward state instead of trying more aliases.
 - Do not create parallel session sets for one target or kill unknown sessions.
   One helper state owns the sessions it created.
 - Do not auto-install, auto-elevate, enable extra tools or stop the engine
