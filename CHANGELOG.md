@@ -114,6 +114,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Lost focused-fallback key-ups** — while the settings page was driving a
+  click key, the page stopped forwarding its key-up if the backend layer
+  status cleared, the saved binding changed, or focus/local state reset
+  mid-hold. The synthetic mouse button could then remain down until another
+  reset. The routing now remembers each forwarded click press and always
+  forwards its key-up while the feature and saved settings are present; the
+  pure page bridge has deterministic Vitest race coverage for status,
+  binding, blur, disabled and synthetic `CapsLock`-echo transitions.
 - **Reload timeouts and failed Enable toggles** — kanata's control server
   records a reload request but does not wake its processing loop, which can be
   blocked on input while idle. The reload client now sends the engine's

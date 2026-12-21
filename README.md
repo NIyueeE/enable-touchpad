@@ -32,7 +32,8 @@ still toggles Caps Lock.
   keys while focused, driving the same layer and mouse-button output. The
   fallback restores the OS CapsLock toggle when the layer opens and hands an
   active hold to the global hook path when focus moves away; other windows use
-  that path directly.
+  that path directly. Forwarded click presses and releases are paired across
+  layer-status or binding changes so a held mouse button is not stranded.
 - **Touchpad ownership** — the watchdog keeps the touchpad enabled while the
   layer is held and off otherwise. It reads the official Windows 11
   precision-touchpad state and only sends the documented Ctrl+Win+F24 toggle

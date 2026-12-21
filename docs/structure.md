@@ -32,6 +32,7 @@
 | `app/build.rs` | runs `tauri-build` only for a Windows target |
 | `app/tests/cli.rs` | `--version` smoke test for the product binary |
 | `app/ui/` | Svelte 5 + TypeScript + Vite bilingual settings frontend, Vitest tests, ESLint/Prettier config |
+| `app/ui/src/lib/keyBridge.ts` | pure focused-WebView2 capture-phase key routing: local gating, DOM suppression, forwarded-click pairing and synthetic CapsLock-echo state |
 | `app/ui/pnpm-lock.yaml` | locked frontend dependency graph |
 | `assets/` | app icon and logo assets; includes the enabled/idle, paused and mouse-layer tray icon variants |
 | `tests/check-docs.sh` | self-test: a broken docs mirror must fail |

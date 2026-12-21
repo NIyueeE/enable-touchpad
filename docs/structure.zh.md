@@ -32,6 +32,7 @@
 | `app/build.rs` | 仅 Windows 目标运行 `tauri-build` |
 | `app/tests/cli.rs` | 产品二进制的 `--version` smoke test |
 | `app/ui/` | Svelte 5 + TypeScript + Vite 中英文设置前端、Vitest 测试、ESLint/Prettier 配置 |
+| `app/ui/src/lib/keyBridge.ts` | 纯函数式的聚焦 WebView2 捕获阶段按键路由:本地门槛、DOM 事件抑制、已转发点击键配对与合成 CapsLock 回显状态 |
 | `app/ui/pnpm-lock.yaml` | 锁定的前端依赖图 |
 | `assets/` | 应用图标与 logo 资产;包含启用空闲、暂停与鼠标层托盘图标的变体 |
 | `tests/check-docs.sh` | 自检:文档镜像破坏时必须失败 |

@@ -18,6 +18,7 @@
         messagesFor,
         resolveLanguage,
     } from "./lib/i18n";
+    import { WebviewKeyBridge, type KeyDecision } from "./lib/keyBridge";
     import { keyLabel } from "./lib/keys";
     import {
         draftFromSettings,
@@ -114,84 +115,45 @@
     onMount(() => {
         let disposed = false;
         let unlisten: (() => void) | undefined;
-        let capsHeld = false;
-        let ignoreNextCapsUp = false;
         let listening = false;
         const isDisposed = (): boolean => disposed;
+        const bridge = new WebviewKeyBridge();
 
-        const isSavedClickKey = (code: string): boolean =>
-            saved !== null &&
-            (code === saved.leftClickKey ||
-                code === saved.middleClickKey ||
-                code === saved.rightClickKey);
+        const bridgeState = () => ({
+            featureEnabled: status.featureEnabled,
+            layerActive: status.layerActive,
+            bindings: saved,
+        });
 
-        const forwardKey = (
-            code: string,
-            down: boolean,
-            repeat: boolean,
+        const applyBridgeDecision = (
+            event: KeyboardEvent,
+            decision: KeyDecision,
         ): void => {
-            if (status.featureEnabled && saved !== null) {
-                reportWebviewKey({ code, down, repeat });
+            if (decision.suppress) {
+                event.preventDefault();
+                event.stopPropagation();
+            }
+            if (decision.report !== null) {
+                reportWebviewKey(decision.report);
             }
         };
 
         const handleFallbackKeyDown = (event: KeyboardEvent): void => {
-            if (!status.featureEnabled || saved === null) {
-                capsHeld = false;
-                ignoreNextCapsUp = false;
-                return;
-            }
-            if (event.code === "CapsLock") {
-                if (!event.repeat) {
-                    if (capsHeld) {
-                        ignoreNextCapsUp = true;
-                    } else {
-                        capsHeld = true;
-                    }
-                }
-                forwardKey("CapsLock", true, event.repeat);
-                return;
-            }
-            if (
-                (capsHeld || status.layerActive) &&
-                isSavedClickKey(event.code)
-            ) {
-                event.preventDefault();
-                event.stopPropagation();
-                if (!event.repeat) {
-                    forwardKey(event.code, true, false);
-                }
-            }
+            applyBridgeDecision(
+                event,
+                bridge.handleKeyDown(event, bridgeState()),
+            );
         };
 
         const handleFallbackKeyUp = (event: KeyboardEvent): void => {
-            if (!status.featureEnabled || saved === null) {
-                capsHeld = false;
-                ignoreNextCapsUp = false;
-                return;
-            }
-            if (event.code === "CapsLock") {
-                if (ignoreNextCapsUp) {
-                    ignoreNextCapsUp = false;
-                } else {
-                    capsHeld = false;
-                }
-                forwardKey("CapsLock", false, false);
-                return;
-            }
-            if (
-                (capsHeld || status.layerActive) &&
-                isSavedClickKey(event.code)
-            ) {
-                event.preventDefault();
-                event.stopPropagation();
-                forwardKey(event.code, false, false);
-            }
+            applyBridgeDecision(
+                event,
+                bridge.handleKeyUp(event, bridgeState()),
+            );
         };
 
         const handleFallbackBlur = (): void => {
-            capsHeld = false;
-            ignoreNextCapsUp = false;
+            bridge.reset();
         };
 
         const initialize = async (): Promise<void> => {

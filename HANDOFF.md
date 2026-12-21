@@ -211,8 +211,13 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   (modifiers, Space, Page Up/Down, numpad, etc.) are localized in the same
   catalogs; `Numpad0`–`Numpad9` now render as `Num 0` / `小键盘 0`. In the real
   Tauri runtime `App.svelte` also registers capture-phase keydown/keyup/blur
-  listeners; while the page sees `CapsLock` held it swallows and forwards the
-  saved click keys, and the native bridge check keeps the Vite preview inert.
+  listeners and delegates their decisions to the pure
+  `app/ui/src/lib/keyBridge.ts` (`WebviewKeyBridge`). The bridge owns local
+  `CapsLock` hold/synthetic-echo state, DOM suppression and the set of click
+  keys already forwarded down. A forwarded click key-up is still sent when
+  layer status clears or bindings change while it is held; blur, disabling and
+  unloading reset the set. `App.svelte` only applies `suppress` and reports
+  non-null events, and the native bridge check keeps the Vite preview inert.
 - **Settings design**: a 76px centered hold-delay input with a baseline-aligned
   `ms` unit, ±10 ms stepper disabled at the 50/1000 ms bounds and a range gauge,
   three click bindings captured by pressing a key, Esc cancels, inline
@@ -258,7 +263,16 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
 - **Docs-only path**: only markdown and `docs/**` take the two-gate shortcut.
   `assets/**` is no longer docs-only because the app uses assets at build and
   runtime.
-- **Verification this session**: `just verify` passed (Linux, 2026-12-19;
+- **Verification (2026-12-21, first feedback-loop layer)**: `just verify` and
+  `just check` passed on Linux (23 frontend tests including the new key-bridge
+  race cases, 56 backend tests plus the CLI smoke test, strict Rust clippy,
+  frontend check/build and the docs gate). The ignored 65,536-seed fallback
+  simulation passed in about 2.1 s, and Windows-target strict workspace clippy
+  passed with `RUSTUP_HOME=/opt/rust/rustup` and `llvm-rc` on PATH after
+  building the frontend. No real Windows interaction was available here; the
+  page-side bridge and low-level hook behavior still need the interactive
+  Windows rig (see Open threads). No release tag was created.
+- **Verification history (earlier passes)**: `just verify` passed (Linux, 2026-12-19;
   16 frontend tests, 46 backend tests plus the CLI smoke test, strict clippy and
   frontend check/build); `just check` passed end to end (fast and heavy hooks);
   `just deps` passed (cargo audit/deny and pnpm audit clean; cargo deny reports
@@ -650,6 +664,12 @@ change.
   to that worker session, `trigger`, ordered `effects` (including reads), and
   `before`/`after` state. The active file is
   `enable-touchpad-webview.ndjson`; rotation keeps one `.old` file at 4 MiB.
+- Keep page-side fallback routing in `app/ui/src/lib/keyBridge.ts`, not inline
+  in `App.svelte`. The bridge remembers click keys forwarded down and always
+  forwards their key-up while enabled with saved bindings, even if status
+  clears or bindings change; `blur`, disable and unload clear the set. Its
+  Vitest suite includes deterministic mixed race sequences. A click key-up for
+  a remembered press must never require the current layer/status gate.
 - Install the exit-guard hook after kanata's hook (LL hooks run newest-first).
   A dedicated installer thread waits 500 ms after engine readiness before
   installing it, while the layer supervisor starts immediately. kanata
