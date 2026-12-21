@@ -4,7 +4,10 @@
 
 | 路径 | 用途 |
 |------|------|
-| `.agents/skills/use-remote-windows/` | 从 `OrayDev/awesun-cli-skill` v1.0.6(MIT) fork 出的项目自有 Agent Skill:UIA-first 远程 Windows 初始工作流,以及上游 `awesun-cli` 场景指南与坐标辅助脚本 |
+| `.agents/skills/use-remote-windows/` | 从 `OrayDev/awesun-cli-skill` v1.0.6(MIT) fork 出的项目自有 Agent Skill:以 Windows-MCP 为必需引擎的 UIA-first 远程 Windows 工作流,以及上游 `awesun-cli` 场景指南与坐标辅助脚本 |
+| `.agents/skills/use-remote-windows/windows/` | 固定版本的 Windows-MCP 依赖清单,以及 Windows `-Mode Check` / `-Mode Install` 引导脚本 |
+| `.agents/skills/use-remote-windows/scripts/remote_windows.py` | 本地 MCP 适配器,经由 AweSun 转发连接 Windows-MCP,提供 `doctor`、`tools` 和 `call` |
+| `.agents/skills/use-remote-windows/tests/test_remote_windows.py` | 适配器离线单元测试与模拟 MCP 集成测试 |
 | `src/lib.rs` | 后端库导出与运行时 API(`Backend`、`BackendStatus`) |
 | `src/backend.rs` | 组合根:实例锁、配置、引擎、看门狗、设置/启用事务与关闭 |
 | `src/config.rs` | `AppConfig`(含 `feature_enabled`)、`Settings`(时延、键位、语言)、校验、规范键名与 `config.json` 首次创建/读写 |

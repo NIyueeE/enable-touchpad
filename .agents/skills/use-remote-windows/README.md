@@ -3,59 +3,104 @@
 Project-local Agent Skill for controlling a remote Windows machine through
 AweSun (`awesun-cli`). It is a private fork of
 [`OrayDev/awesun-cli-skill`](https://github.com/OrayDev/awesun-cli-skill)
-v1.0.6 (MIT) and keeps the upstream command reference guides and coordinate
-helper.
+v1.0.6 (MIT). The upstream command references and coordinate helper are kept.
 
 DSH loads it from this repository's `.agents/skills/use-remote-windows/`
 directory; no global profile change is needed.
 
-## Status
+## Dependency contract
 
-This is the initial guide-and-reference stage. The upstream `awesun-cli`
-commands and coordinate helper work today. The Windows-side UIA helper and the
-local orchestration runner are the next implementation step and are not
-included yet. Read `SKILL.md` before using the skill and do not claim UIA
-verification until that helper has been tested on the target Windows machine.
+The full Computer Use profile treats these as Windows-side hard dependencies:
+
+- AweSun Windows GUI client (transport endpoint)
+- Windows-MCP 0.9.1 (UIA/action engine), pinned in
+  `windows/requirements.json`
+- Python 3.14+, installed and managed by `uv` during bootstrap
+- an unlocked interactive Windows desktop (not a service or session 0)
+
+WebView2 Runtime is required for the `enable-touchpad` Tauri test build.
+Neither the AweSun official `awesun-mcp-server.exe` nor a custom PowerShell
+UIA helper is required. File-transfer-only or command-only work can still use
+`awesun-cli` without Windows-MCP; the UIA-driven workflow refuses to run
+without it.
 
 ## Contents
 
 | Path | Purpose |
 |------|---------|
-| `SKILL.md` | Entry point: scope, remote prerequisites, default loop, hard rules and reference map |
-| `references/remote-windows-guide.md` | Remote Windows checklist, session types, UIA-first contract and engine choices |
-| `references/*-guide.md` | Upstream `awesun-cli` scenario references |
+| `SKILL.md` | Entry point: dependency contract, first connection, loop, rules |
+| `references/remote-windows-guide.md` | Target preparation and connection procedure |
+| `references/windows-mcp.md` | Engine pin, bootstrap, auth, tool policy, failures |
+| `windows/requirements.json` | Pinned Windows-MCP version, Python version, tools and transport |
+| `windows/bootstrap.ps1` | Windows `-Mode Check` / approved `-Mode Install` bootstrap |
+| `scripts/remote_windows.py` | Local MCP adapter (`doctor`, `tools`, `call`) |
 | `scripts/coordinates.py` | Upstream pixel-to-normalized coordinate helper |
+| `tests/test_remote_windows.py` | Offline adapter tests and mock-MCP integration tests |
+| `references/*-guide.md` | Upstream `awesun-cli` scenario references |
 | `UPSTREAM.md` | Upstream repository, base commit and fork changes |
 | `LICENSE` | Upstream MIT license and copyright notice |
 
-## Remote Windows in one sentence
-
-The remote Windows side needs a running AweSun GUI client with remote-control
-and file-transfer permission on an unlocked interactive desktop, plus the
-Windows PowerShell 5.1 UIA assemblies that are already built into Windows.
-WebView2 Runtime is needed for the Tauri test build. Python and Windows-MCP are
-optional and only for the later engine path. The AweSun official MCP server is
-not required for UIA.
-
 ## Quick start
 
-1. Verify the controller on the Linux host: `awesun-cli login status` and
-   `awesun-cli session ls`.
-2. Read `SKILL.md` and confirm the remote Windows checklist in
-   `references/remote-windows-guide.md`.
-3. Use a `cmd` session for read-only Windows probes, a `file` session to upload
-   a test build, and a `desktop` session only for visual fallback.
-4. Disconnect sessions and run `awesun-cli stop-daemon` when done.
+Run the `uv run` commands below from the repository root.
 
-The CLI install prerequisite remains:
+1. Verify the Linux-side controller and target access:
 
-```bash
-npm install -g @aweray/awesun-cli
+   ```sh
+   awesun-cli login status
+   awesun-cli session ls
+   ```
+
+2. Upload `windows/requirements.json` and `windows/bootstrap.ps1` to Windows.
+   From an AweSun `cmd` session:
+
+   ```powershell
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\path\to\windows\bootstrap.ps1 -Mode Check
+   ```
+
+3. After explicit approval, provision the pinned engine with `-Mode Install`.
+   It installs `uv`/Python if needed, installs
+   `windows-mcp==0.9.1`, writes the canonical config, registers the
+   Windows-MCP ONLOGON task and starts it.
+
+4. Forward Windows loopback port 8000 with an AweSun `forward` session and note
+   the dynamically assigned local port.
+
+5. Copy `server.auth_key` from Windows-MCP's config into a private local file.
+   The adapter accepts the config directly via `--auth-key-config`.
+
+6. Run the doctor:
+
+   ```sh
+   export WINDOWS_MCP_URL='http://127.0.0.1:<local_port>/mcp/'
+   export WINDOWS_MCP_AUTH_KEY_CONFIG="$HOME/.config/use-remote-windows/windows-mcp.toml"
+   uv run .agents/skills/use-remote-windows/scripts/remote_windows.py doctor
+   ```
+
+7. Call `Snapshot` before using any visual fallback:
+
+   ```sh
+   uv run .agents/skills/use-remote-windows/scripts/remote_windows.py call Snapshot --args '{"use_vision": false}'
+   ```
+
+The adapter's PEP 723 metadata pins the local MCP client SDK (`mcp==2.4.0`);
+`uv run` resolves it without changing the system Python environment.
+
+## Local tests
+
+```sh
+uv run .agents/skills/use-remote-windows/tests/test_remote_windows.py
 ```
+
+The integration tests start a local MCP server in the test process and exercise
+authentication, tool listing and a `Snapshot` call. They do not replace a live
+Windows validation. The Windows bootstrap has been parser-checked; the first
+real Windows connection should run both `-Mode Check` and the adapter
+`doctor` before any action.
 
 ## Upstream
 
-See `UPSTREAM.md` for the upstream commit and the complete modification record.
-Upstream references are retained under `references/`; this repository's
-UIA-first policy lives in `SKILL.md` and
-`references/remote-windows-guide.md`.
+See `UPSTREAM.md` for the upstream commit and modification record. The
+project-owned files are `SKILL.md`, `README.md`, `UPSTREAM.md`,
+`references/remote-windows-guide.md`, `references/windows-mcp.md`,
+`windows/*` and the remote adapter/test scripts.

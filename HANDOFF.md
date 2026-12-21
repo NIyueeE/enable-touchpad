@@ -266,24 +266,27 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
 - **Project-local remote Windows skill**: `.agents/skills/use-remote-windows/`
   is a project-owned fork of `OrayDev/awesun-cli-skill` v1.0.6 (upstream
   commit `3f54475aef189a013822e2600368de2325ea3542`, MIT), renamed from
-  `awesun-cli`. It retains the upstream scenario guides and coordinate helper
-  and adds `SKILL.md` plus `references/remote-windows-guide.md` with the remote
-  Windows preparation checklist and the UIA-first observation, action and
-  verification contract; `UPSTREAM.md` records the fork. DSH scans
-  `<projectRoot>/.agents/skills`, so the renamed skill appeared in the live
-  catalog without any profile change. The Windows-side UIA helper and local
-  runner are not implemented yet; current remote control still requires the
-  optional global `@aweray/awesun-cli` package and an authenticated CLI
-  account. No credentials or tokens are stored in the repository.
-- **Verification (2026-12-21, private remote Windows skill)**: `just fmt` and
-  `just check` passed after the fork and rename (docs gate, frontend
+  `awesun-cli`. Windows-MCP 0.9.1 is now the required UIA engine; AweSun
+  remains the transport. The fork adds `windows/requirements.json`,
+  `windows/bootstrap.ps1`, `scripts/remote_windows.py`,
+  `tests/test_remote_windows.py`, `references/windows-mcp.md` and the updated
+  `remote-windows-guide.md`; `SKILL.md` owns the dependency contract. DSH scans
+  `<projectRoot>/.agents/skills`, so the renamed skill appears in the live
+  catalog without a profile change. The bootstrap has been syntax-checked and
+  the adapter passes offline mock-MCP tests; a live Windows validation is still
+  required before treating the target as ready. No credentials or tokens are
+  stored in the repository.
+- **Verification (2026-12-21, Windows-MCP dependency)**: `just fmt` and
+  `just check` passed after the dependency change (docs gate, frontend
   check/build and 23 tests, strict Rust clippy, cargo audit/deny, and 56
-  backend tests plus the CLI smoke test). DSH's live catalog switched to
-  `use-remote-windows`, and loading that skill succeeded from
-  `.agents/skills/use-remote-windows/`; every resource path referenced by the
-  new `SKILL.md` exists, and `coordinates.py` returned the expected
-  `(0.5, 0.5)`. The Windows-side UIA helper was not implemented or tested;
-  that remains the next step.
+  backend tests plus the CLI smoke test). The local adapter tests passed (14
+  cases covering unit behavior, bearer-authenticated mock-MCP `doctor` and
+  `call`, and a wrong-key failure); `ruff check` and format checks passed;
+  `windows/bootstrap.ps1` parsed in PowerShell 7.7.1 with invariant
+  globalization; `windows/requirements.json` parsed; and DSH loaded the updated
+  `use-remote-windows` skill from the project path. A live Windows target was
+  not available, so the bootstrap `-Mode Check` and real Windows-MCP/UIA
+  behavior remain unverified.
 - **Verification (2026-12-21, first feedback-loop layer)**: `just verify` and
   `just check` passed on Linux (23 frontend tests including the new key-bridge
   race cases, 56 backend tests plus the CLI smoke test, strict Rust clippy,
@@ -501,20 +504,19 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   manual testing. The in-VM environment may report the precision touchpad as
   unavailable; keyboard layer, synthesized buttons and focus/hook behavior
   remain testable, while the physical touchpad toggle may still need hardware.
-- **Remote Windows UIA helper (next implementation step, 2026-12-21)**: the
-  earlier AweSun MCP route is parked. The DSH host is a Linux container, so a
-  Windows stdio command (`C:\Users\...\awesun-mcp-server.exe`) cannot be
-  spawned here and the Windows loopback API (`127.0.0.1:8908`) is unreachable.
-  No global DSH MCP entry was installed, and the official Linux GUI client was
-  not installed. The project now has the private
-  `.agents/skills/use-remote-windows/` fork with the UIA-first guide, but the
-  Windows-side helper and local runner are still absent. Before implementing
-  them, verify that an AweSun `cmd` session runs in the interactive user
-  desktop and can load Windows PowerShell 5.1 UIA, and test whether one
-  verification code can open `cmd` and `forward` sessions together.
-  Windows-MCP is an optional later engine (Python 3.14+, uv, loopback); it is
-  not the default. Windows-Use is not the default because it embeds another
-  LLM agent.
+- **Remote Windows Windows-MCP validation (next, 2026-12-21)**: the earlier
+  AweSun MCP route stays parked; no global DSH MCP entry was installed and the
+  official Linux GUI client was not installed. The project now requires
+  Windows-MCP 0.9.1, has a Windows bootstrap and a local adapter, but these
+  have only been validated offline. Next: connect to Windows, run
+  `windows/bootstrap.ps1 -Mode Check` from a `cmd` session, verify the
+  interactive desktop and installed package version, and after approval run
+  `-Mode Install`; open a `forward` session for `127.0.0.1:8000`; fetch the
+  config's auth key locally without printing it; run
+  `scripts/remote_windows.py doctor` until ready; then take a read-only
+  Windows-MCP `Snapshot`. Confirm that one verification code can open `cmd`
+  and `forward` together, or bind the device for repeatable use. Windows-Use
+  remains excluded because it embeds another LLM agent.
 - **No full engine stop**: `Backend::shutdown` turns the touchpad off and stops
   the watchdog, but kanata's hook threads live until process exit. The Tauri
   Quit path exits immediately after shutdown. If library users need to stay
@@ -711,17 +713,23 @@ change.
 - `.agents/skills/use-remote-windows/` is a project-owned fork of the upstream
   MIT-licensed skill, not a vendor mirror. Do not overwrite it by recopying
   upstream. Maintain `UPSTREAM.md`, preserve the project's `SKILL.md`,
-  `README.md` and `references/remote-windows-guide.md`, and merge upstream
+  `README.md`, `references/`, `windows/requirements.json`,
+  `windows/bootstrap.ps1` and `scripts/remote_windows.py`, and merge upstream
   reference updates deliberately; keep `LICENSE` and its copyright notice.
-  Never add account names, device IDs, passwords, codes or tokens to the
+  Never add account names, device IDs, passwords, codes or auth keys to the
   skill; the CLI keeps login state outside the repository. The CLI daemon is
   optional and should be stopped after a headless session
   (`awesun-cli stop-daemon`).
-- The remote Windows guide defines the target UIA loop, but no Windows-side
-  UIA helper or local runner is bundled yet. Do not report UIA observation or
-  UIA-based verification as complete until the helper exists and has been
-  tested on the target Windows host; record screenshot or coordinate evidence
-  as such.
+- Windows-MCP is a hard dependency for the CUA profile; do not bring back the
+  self-written PowerShell UIA helper or treat screenshot-only output as a
+  complete CUA task. The package pin is in
+  `.agents/skills/use-remote-windows/windows/requirements.json`; bootstrap the
+  engine and verify the package version through `uv tool list`. MCP
+  `serverInfo.version` is the FastMCP framework version, not the Windows-MCP
+  package version. Windows-MCP `Click`/`Type` resolve UIA labels to coordinate
+  input rather than invoking UIA patterns directly. A bootstrap `-Mode Install`
+  registers a persistent ONLOGON task and must only run with explicit user
+  approval.
 - Install the exit-guard hook after kanata's hook (LL hooks run newest-first).
   A dedicated installer thread waits 500 ms after engine readiness before
   installing it, while the layer supervisor starts immediately. kanata

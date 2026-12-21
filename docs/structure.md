@@ -4,7 +4,10 @@
 
 | Path | Purpose |
 |------|---------|
-| `.agents/skills/use-remote-windows/` | project-owned Agent Skill forked from `OrayDev/awesun-cli-skill` v1.0.6 (MIT): initial UIA-first remote-Windows workflow plus the upstream `awesun-cli` scenario guides and coordinate helper |
+| `.agents/skills/use-remote-windows/` | project-owned Agent Skill forked from `OrayDev/awesun-cli-skill` v1.0.6 (MIT): UIA-first remote-Windows workflow with Windows-MCP as the required engine, plus the upstream `awesun-cli` scenario guides and coordinate helper |
+| `.agents/skills/use-remote-windows/windows/` | pinned Windows-MCP dependency manifest and the Windows `-Mode Check` / `-Mode Install` bootstrap |
+| `.agents/skills/use-remote-windows/scripts/remote_windows.py` | local MCP adapter for `doctor`, `tools` and `call` against the AweSun-forwarded Windows-MCP endpoint |
+| `.agents/skills/use-remote-windows/tests/test_remote_windows.py` | offline adapter unit tests and mock-MCP integration tests |
 | `src/lib.rs` | backend library exports and runtime API (`Backend`, `BackendStatus`) |
 | `src/backend.rs` | composition root: instance lock, config, engine, watchdog, settings/enable transactions, shutdown |
 | `src/config.rs` | `AppConfig` (including `feature_enabled`), `Settings` (delay, keys, language), validation, canonical key names and `config.json` first-run creation/load/save |

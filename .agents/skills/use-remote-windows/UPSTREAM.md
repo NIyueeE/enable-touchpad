@@ -22,6 +22,11 @@ and is the exact version previously vendored into this repository.
 - Added `references/remote-windows-guide.md` with the remote Windows
   prerequisites, session checks, target action/verification contract and engine
   choices.
+- Added `references/windows-mcp.md`, `windows/requirements.json`,
+  `windows/bootstrap.ps1` and the local MCP adapter at
+  `scripts/remote_windows.py`; Windows-MCP is now the required UIA engine rather
+  than an optional choice.
+- Added offline adapter tests under `tests/`.
 - Added this `UPSTREAM.md` modification record.
 - Kept the upstream reference guides under `references/` and the coordinate
   helper at `scripts/coordinates.py` unchanged.
@@ -37,5 +42,7 @@ from upstream:
 1. Review upstream changes against the base commit.
 2. Merge relevant CLI reference updates deliberately.
 3. Preserve the project-owned `SKILL.md`, `README.md`, `UPSTREAM.md` and
-   `references/remote-windows-guide.md`, or adapt them in the same change.
+   `references/remote-windows-guide.md`, `references/windows-mcp.md`,
+   `windows/requirements.json`, `windows/bootstrap.ps1` and
+   `scripts/remote_windows.py`, or adapt them in the same change.
 4. Keep `LICENSE` and copyright notices intact.

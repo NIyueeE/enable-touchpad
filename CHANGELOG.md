@@ -60,17 +60,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   virtual-clock simulator over generated page, hook, focus, layer and timer
   interleavings in the test suite, with shrinking to a small replay and a
   coverage check that holds, clicks and focus handoffs were actually reached.
-- **Private remote Windows skill** — fork the MIT-licensed
+- **Remote Windows skill with Windows-MCP** — fork the MIT-licensed
   `OrayDev/awesun-cli-skill` v1.0.6 (commit `3f54475`) into the project-owned
-  `.agents/skills/use-remote-windows/`. It retains the upstream scenario
-  references and coordinate helper, records provenance in `UPSTREAM.md`, and
-  replaces the entry point with an initial UIA-first remote Windows guide:
-  target prerequisites (AweSun GUI client, interactive desktop, Windows
-  PowerShell/UIA, WebView2), session selection, a structured
-  observation/action/verification contract, and safety limits. The
-  Windows-side UIA helper and local runner remain the next implementation
-  step. DSH discovers the renamed skill from the repository root without a
-  profile change.
+  `.agents/skills/use-remote-windows/` and make Windows-MCP 0.9.1 the required
+  UIA engine. The fork keeps the upstream scenario references and coordinate
+  helper, and adds a pinned dependency manifest, a Windows
+  `-Mode Check` / `-Mode Install` bootstrap (uv-managed Python 3.14, user-level
+  ONLOGON task, canonical transport/auth/tool config), and a local MCP adapter
+  with `doctor`, `tools` and `call` for the AweSun-forwarded Windows-MCP
+  endpoint. The AweSun GUI client remains the remote transport and WebView2 is
+  required by the Tauri test build. The adapter has offline unit and mock-MCP
+  integration tests; live Windows validation is still pending. DSH discovers
+  the renamed skill from the repository root without a profile change.
 
 ### Changed
 

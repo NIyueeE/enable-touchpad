@@ -1,134 +1,156 @@
 ---
 name: use-remote-windows
-description: "通过 AweSun(向日葵) 远程操作 Windows 的项目级工作流：远程环境准备、awesun-cli 会话/文件/命令/端口转发，以及 UIA-first 的观察-结构化动作-验证循环与截图兜底。适用于远程 Windows 控制、Windows 应用测试、UI 自动化与远程测试机管理。"
-version: "0.1.0"
+description: "通过 AweSun(向日葵) 远程操作 Windows 的项目级工作流：远程环境准备、Windows-MCP 强制依赖、UIA 快照、结构化动作与验证。适用于远程 Windows 控制、Windows 应用测试、UI 自动化和远程测试机管理。"
+version: "0.2.0"
 ---
 
 # Use Remote Windows
 
 Project-owned fork of the MIT-licensed `OrayDev/awesun-cli-skill` v1.0.6,
-renamed and reshaped for remote Windows computer use. The upstream command
-references and coordinate helper are retained. See `UPSTREAM.md` for the base
-commit and modification record; `LICENSE` contains the upstream license.
+extended with the project's Windows computer-use workflow. The full profile
+has hard Windows-side dependencies: the AweSun GUI client and Windows-MCP. The
+Linux-side `awesun-cli` remains the session, file and loopback-forward
+transport. This skill owns the bootstrap/doctor prompts and a thin local
+adapter; it does not modify or embed Windows-MCP.
 
-## Scope
+## Scope and dependency contract
 
-- The Linux-side controller is the optional headless `@aweray/awesun-cli`
-  package. The Windows target runs the AweSun GUI client.
-- The AweSun desktop session is a video/input stream. It does not expose
-  Windows UI Automation. Structured UIA observation requires a helper running
-  on the Windows host in the active interactive user session.
-- This skill is a workflow and reference bundle, not an MCP server. A project
-  runner may wrap it later; for now the CLI commands are executed directly.
+- **AweSun CLI (Linux)** + **AweSun GUI client (Windows)**: connection,
+  Windows `cmd`, file transfer, desktop fallback and loopback forwarding.
+- **Windows-MCP (Windows)**: required UIA/Computer Use engine for this skill.
+  The pinned version and tool set live in `windows/requirements.json`. Its
+  Python 3.14+ runtime is managed by `uv` during bootstrap.
+- An active, unlocked **interactive user desktop** is required. Windows-MCP
+  cannot be replaced by a Windows service in session 0.
+- **WebView2 Runtime** is needed by the `enable-touchpad` Tauri test build.
+- Not required: the AweSun official `awesun-mcp-server.exe`, an "accessibility
+  mode" setting, Inspect.exe, or a custom PowerShell UIA helper.
+- File transfer and Windows command tasks can use `awesun-cli` alone. The
+  full UIA/CUA workflow requires Windows-MCP; if it is missing or unreachable,
+  stop and report the dependency failure instead of silently degrading to
+  screenshots.
 
-## Implementation status
+Read `references/windows-mcp.md` for the pinned engine details, authentication,
+tool policy and failure matrix. Read `references/remote-windows-guide.md` for
+the connection procedure and the UIA-first loop.
 
-The upstream `awesun-cli` references and coordinate helper work today. The
-Windows-side UIA helper and local orchestration runner are not bundled yet.
-Use this guide for safe preparation and probes; do not claim UIA observation
-or UIA-based verification until that helper exists and has been tested on the
-target machine. Screenshot and coordinate actions must be reported as such.
+## Current implementation status
 
-## Remote Windows prerequisites
+Implemented in this skill:
 
-Before asking for a new fastcode and verification code, confirm:
+- `windows/requirements.json` — pinned Windows-MCP version, Python version,
+  transport, required tools and default excluded tools.
+- `windows/bootstrap.ps1` — read-only `-Mode Check` and approved `-Mode Install`
+  provisioning.
+- `scripts/remote_windows.py` — local MCP adapter with `doctor`, `tools` and
+  `call`.
+- `tests/test_remote_windows.py` — offline unit tests and MCP integration tests.
 
-- The AweSun Windows GUI client is installed, running, and permits remote
-  control, keyboard/mouse, clipboard sync and file transfer. Keep the client
-  in the tray and keep a real interactive, unlocked user desktop available.
-  A locked screen, a disconnected session, or Windows session 0 is invalid.
-- Windows PowerShell 5.1 (`powershell.exe`) is available and can load the
-  built-in `UIAutomationClient` and `UIAutomationTypes` assemblies. No
-  "accessibility mode" setting is involved.
-- WebView2 Runtime is present for Tauri test builds (usual on Windows 11).
-- The latest test package is uploaded with a `file` session; the target user
-  does not need to fetch it manually.
-- Only if Windows-MCP is chosen as the engine: Python 3.14+, uv/uvx and the
-  `windows-mcp` package, launched inside the same interactive desktop. This
-  is not needed for the initial PowerShell probe.
-- The AweSun official `awesun-mcp-server.exe` is not the UIA helper and is not
-  required here. Never put account names, device IDs, passwords, or one-time
-  codes in this repository.
+The adapter passes offline tests against a mock MCP server. The bootstrap has
+been syntax-checked but still needs a live Windows validation. Do not report a
+real target as ready until both the bootstrap `-Mode Check` and the adapter
+`doctor` succeed.
 
-See `references/remote-windows-guide.md` for the full checklist, commands,
-engine choices and the observation/action/verification contract.
+## First connection
 
-## Default workflow
+1. **Controller preflight:** run `awesun-cli login status` and
+   `awesun-cli session ls`. Reuse an existing session when possible.
+2. **Remote dependency check:** upload `windows/requirements.json` and
+   `windows/bootstrap.ps1` to the Windows target (a `file` session works).
+   From a `cmd` session, run:
 
-1. **Verify the controller:** run `awesun-cli login status` and inspect
-   `awesun-cli session ls`. Use `-o json` for machine-readable output.
-2. **Connect the narrowest session needed:**
+   ```powershell
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\path\to\windows\bootstrap.ps1 -Mode Check
+   ```
 
-   | Need | Session type |
-   |------|--------------|
-   | Windows command execution / UIA helper | `cmd` |
-   | Visual checks and screenshot fallback | `desktop` |
-   | Upload/download of test builds or helpers | `file` |
-   | Loopback tunnel for an HTTP/MCP engine | `forward` |
+3. **Provision only with approval:** `-Mode Install` installs `uv`/Python if
+   needed, installs the pinned Windows-MCP package, writes the canonical
+   config, registers the Windows-MCP logon task and starts it. It is an
+   explicit software-installation and persistence action; get the user's
+   approval first. Use `-Unattended` only on a dedicated test machine if the
+   desktop-control consent countdown should be zero.
+4. **Tunnel the engine:** open an AweSun `forward` session for Windows loopback
+   port 8000 and read the dynamically assigned local port:
 
-   Temporary assistance uses `--fastcode <code>` and the current verification
-   code. A bound device uses `--remote-id <id>` with the host access password
-   or a credential cached by `device grant`. `--interactive` applies only to
-   `--fastcode`. Never persist credentials in the repository.
-3. **Probe before acting:** if using `cmd`, verify that it executes in the
-   same interactive desktop that the user sees, then run read-only checks for
-   PowerShell and UIA. Do not send input during the probe.
-4. **Observe structured state first:** prefer a filtered UIA snapshot over a
-   screenshot. Take a screenshot only when the target has no usable UIA data,
-   for visual-only checks, or when verification fails. When the UIA helper is
-   not available, say so explicitly.
-5. **Decide with structured actions:** target elements by IDs from the latest
-   snapshot only. Every action should carry an expectation to check afterward.
-6. **Execute in fallback order:** UIA Pattern (`Invoke`, `Value`, `Selection`,
-   `Toggle`, `ExpandCollapse`, `Scroll`, `SetFocus`) first; Windows-side
-   `SendInput` only when no pattern applies; `awesun-cli desktop` mouse/keyboard
-   last.
-7. **Verify and collect evidence:** re-read the UIA state, wait for the expected
-   condition, and read application logs/traces when available. For
-   `enable-touchpad`, the WebView fallback trace at
-   `%APPDATA%\enable-touchpad\enable-touchpad-webview.ndjson` is additional
-   evidence. Screenshot only as a visual check or fallback.
-8. **Clean up:** disconnect every session you opened and run
-   `awesun-cli stop-daemon` after the headless workflow.
+   ```sh
+   awesun-cli forward config <forward_session_id> \
+     --channels '[{"channel_id":"windows-mcp","address":"127.0.0.1","port":8000}]'
+   ```
 
-## Non-negotiable rules
+5. **Get the bearer key without printing it:** the key is `server.auth_key` in
+   `%USERPROFILE%\.windows-mcp\config.toml`. Copy that file to a private local
+   file or extract the key through a no-output pipeline; never paste it into
+   the conversation or repository. The adapter can read a downloaded config
+   with `--auth-key-config`. See `references/windows-mcp.md`.
+6. **Run the local doctor:** with the skill base directory as the working root:
 
-- Do not claim that UIA, UIA patterns, or structured verification were used
-  until the Windows helper is installed and a snapshot has actually been read.
-- Do not begin with a screenshot when a structured observation channel is
-  available. Vision is a fallback, not the default observation layer.
-- UIA element IDs are valid only for the snapshot that produced them. Re-read
-  state after every action; do not act on stale references.
-- UIA and injected `SendInput`/AweSun input are not proof of the physical input
-  path. The exit guard rejects `LLKHF_INJECTED`; test the low-level CapsLock,
-  hook and precision-touchpad paths with a virtual USB HID or real hardware.
-- Do not auto-elevate. UIPI may block control of higher-integrity windows; report
-  the block instead of claiming success. Never read password controls.
-- Treat destructive commands, shutdown/restart, app installation, persistent
-  services and unattended device binding as actions that need the user's
-  explicit approval.
-- Never use a second LLM agent (for example Windows-Use) as the default engine
-  in this loop; the DSH agent is the planner and must keep the action/verification
-  trace visible.
-- Keep the Windows helper transient during early work. Leave no service, helper
-  process, scheduled task or uploaded credential behind unless the user asks
-  for it.
+   ```sh
+   export WINDOWS_MCP_URL='http://127.0.0.1:<local_port>/mcp/'
+   export WINDOWS_MCP_AUTH_KEY_CONFIG="$HOME/.config/use-remote-windows/windows-mcp.toml"
+   uv run scripts/remote_windows.py doctor
+   ```
+
+   `ready: true` requires the AweSun host checks, an authenticated MCP
+   connection and every required tool. The bootstrap Check separately verifies
+   the pinned Windows-MCP package version. The adapter always enforces a
+   loopback endpoint unless `--allow-non-loopback` is passed.
+
+## The loop
+
+1. **Observe with `Snapshot` first**, not `Screenshot`:
+   `uv run scripts/remote_windows.py call Snapshot --args '{"use_vision": false}'`.
+   It returns the desktop/window state and interactive elements. Use
+   `Screenshot` only for visual-only questions, missing UIA data or a failed
+   assertion.
+2. **Choose labels from the latest snapshot only.** Re-read after every action;
+   labels and element positions can become stale.
+3. **Act with Windows-MCP.** Prefer its UIA-guided tools (`Click`, `Type`,
+   `Scroll`, `Move`, `Shortcut`, `App`, `MultiEdit`, `MultiSelect`, `WaitFor`).
+   `Click`/`Type` accept a UIA label but resolve it to coordinates and inject
+   input; they are not direct `InvokePattern` calls. `Type` may use UIA
+   `ValuePattern` for field readback/clearing internally.
+4. **Verify** with another `Snapshot` or `WaitFor`, and with application logs
+   when available. For `enable-touchpad`, read
+   `%APPDATA%\enable-touchpad\enable-touchpad-webview.ndjson`.
+5. **Close transport:** disconnect the `cmd`/`forward` sessions and run
+   `awesun-cli stop-daemon`. Windows-MCP itself is the required persistent
+   engine and remains installed/running; remove it only on the user's request.
+
+## Action semantics and hard rules
+
+- **Do not claim strict UIA Pattern-first.** Windows-MCP uses UIA-derived labels
+  but its click/type actions are coordinate input under the hood. Report the
+  actual channel and tool used.
+- Use `Snapshot` with `use_vision: false` for the default low-image loop.
+  A screenshot is never sent through this adapter by default; when requested,
+  images are written to local files and only their paths are returned.
+- UIA labels are valid only for the snapshot that produced them. Verify every
+  action; do not chain stale labels.
+- The default server config excludes `PowerShell` and `Registry`. Do not enable
+  them without a concrete need; use the AweSun `cmd` session for shell work.
+- Do not read passwords, type secrets into fields, or print auth keys. No
+  credentials belong in the repository.
+- Do not auto-elevate. UIPI can block elevated windows; report the block.
+- Injected input is not physical input. The project's exit guard filters
+  `LLKHF_INJECTED`; validate CapsLock, low-level hooks and the precision
+  touchpad with a virtual USB HID or real hardware.
+- Keep `Windows-Use` and other nested LLM agents out of the loop. DSH is the
+  planner; Windows-MCP is the execution engine.
+- Installing/reinstalling dependencies, enabling extra tools, stopping the
+  engine, persistent services and AweSun device binding all need explicit user
+  approval.
 
 ## Reference map
 
-Load only the reference needed for the current task:
-
 | Task | Reference |
 |------|-----------|
-| Remote Windows setup, UIA-first loop and engine choices | `references/remote-windows-guide.md` |
+| Windows-MCP pin, install, auth, tool policy and failure matrix | `references/windows-mcp.md` |
+| Remote Windows connection procedure and UIA-first loop | `references/remote-windows-guide.md` |
 | Account and authentication | `references/account-guide.md` |
 | Device discovery, power control and grants | `references/device-guide.md` |
 | Target resolution and connection credentials | `references/connection-guide.md` |
-| Desktop screenshot, mouse and keyboard operations | `references/desktop-guide.md` |
+| Desktop screenshot, mouse and keyboard fallback | `references/desktop-guide.md` |
 | File browse and transfer | `references/file-guide.md` |
 | Windows `cmd` / Linux or macOS `ssh` execution | `references/remote-exec-guide.md` |
 | Loopback port forwarding | `references/port-forwarding-guide.md` |
 | Visual element locating and normalized coordinates | `references/ui-locator.md`, `references/ui-patterns.md`, `scripts/coordinates.py` |
-
-The upstream references cover raw `awesun-cli` operations. This file and
-`remote-windows-guide.md` add the project's UIA-first policy on top.

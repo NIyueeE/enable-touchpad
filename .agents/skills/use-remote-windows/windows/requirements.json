@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "windows_mcp": {
+    "version": "0.9.1",
+    "license": "MIT",
+    "python_version": "3.14",
+    "python_requires": ">=3.14",
+    "transport": "streamable-http",
+    "host": "127.0.0.1",
+    "port": 8000,
+    "path": "/mcp/",
+    "task_name": "windows-mcp-server",
+    "excluded_tools": [
+      "PowerShell",
+      "Registry"
+    ],
+    "required_tools": [
+      "App",
+      "Click",
+      "Clipboard",
+      "ControlStatus",
+      "DisplayInventory",
+      "FileSystem",
+      "Move",
+      "Process",
+      "Screenshot",
+      "Scroll",
+      "Shortcut",
+      "Snapshot",
+      "Type",
+      "Wait",
+      "WaitFor"
+    ]
+  }
+}

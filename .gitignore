@@ -11,3 +11,7 @@
 
 # Tauri generates capability schemas on a Windows build
 /app/gen/
+
+# Python bytecode from the project-local skill helper
+__pycache__/
+*.pyc
