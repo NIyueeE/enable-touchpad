@@ -1,7 +1,7 @@
 ---
 name: use-remote-windows
 description: "通过 AweSun(向日葵) 远程操作 Windows 的通用工作流：设备预检、Windows-MCP bootstrap、UIA 快照、结构化动作与验证。适用于远程 Windows 控制、Windows 应用测试、UI 自动化和远程测试机管理。"
-version: "0.3.1"
+version: "0.3.2"
 ---
 
 # Use Remote Windows
@@ -150,6 +150,9 @@ it as diagnostic, not as the managed profile.
 
 ## The action loop
 
+Before the first input-injecting tool call, tell the user that remote input is
+starting and ask them to keep hands off the shared desktop until the handoff.
+
 1. Observe with `Snapshot` and `use_vision: false` first.
 2. Choose labels only from that snapshot; labels and positions go stale.
 3. Act through Windows-MCP tools (`Click`, `Type`, `Scroll`, `Move`,
@@ -160,6 +163,15 @@ it as diagnostic, not as the managed profile.
    trace when the consuming project's `AGENTS.md` defines one.
 5. If the helper's state indicates stale sessions or a broken tunnel, rerun
    `prepare`; do not create unrecorded sessions.
+6. Release and hand off after verifying completion: stop input, remove
+   transient dialogs or windows created solely for the test without discarding
+   requested results, and restore the pre-task foreground window when
+   practical. Confirm that state with a fresh `Snapshot`, then visibly state in
+   the user's language that the task is complete, input has stopped and desktop
+   control is released (for example,
+   `操作完成，已停止远程输入并交还桌面控制。`). Say whether the AweSun sessions
+   and Windows-MCP remain running for follow-up. Treat that statement as a hard
+   barrier: send no further injected input until the user asks for more work.
 
 See `references/remote-windows-guide.md` for the manual equivalent, evidence
 rules and cleanup.
@@ -188,6 +200,11 @@ rules and cleanup.
 - Input injected through Windows-MCP is not physical input. If the target
   application filters injected events, use virtual hardware or real input for
   that validation.
+- Treat injected input as a human handoff: announce before the first input
+  action; after verified completion, stop input, clean up transient UI, restore
+  the prior foreground when practical, and explicitly state that input has
+  stopped and desktop control is released. Send no further input after that
+  statement until the user asks for more work.
 - Keep another LLM agent (Windows-Use or equivalent) out of the loop.
 
 ## References

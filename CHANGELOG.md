@@ -94,6 +94,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (WebView2, focused-WebView2 trace and hook constraints) into `AGENTS.md`,
   replacing the first-run narrative with a preflight/prepare/install/verify
   contract, and moving live observations into `references/field-notes.md`.
+- **Remote Windows human handoff** — the skill now requires an announcement
+  before the first injected input and, after verified completion, stops input,
+  cleans up transient test UI, restores the prior foreground window when
+  practical, and visibly states in the user's language that remote input has
+  stopped and desktop control is released. That completion statement is a hard
+  barrier: no further injected input until the user asks for more work.
 - **Tap/hold `CapsLock`** — a quick tap toggles Caps Lock; holding past
   `hold_delay_ms` opens the mouse layer where the three configured keys emit
   left, middle and right clicks. The switch is back and persisted as

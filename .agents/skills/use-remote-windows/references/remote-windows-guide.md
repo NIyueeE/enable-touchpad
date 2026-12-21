@@ -158,9 +158,19 @@ visual. The adapter saves image content to local files and returns paths.
    clearing. Record the actual tools used.
 4. **Verify:** call `Snapshot` again or `WaitFor` with a condition, and read the
    application trace when the consuming project's `AGENTS.md` defines one.
-5. **Close:** disconnect the `cmd`, `file` and `forward` sessions and run
-   `awesun-cli stop-daemon`. Windows-MCP stays installed and running because it
-   is the required engine; remove it only if the user asks.
+5. **Release and hand off:** before the first input action, announce that remote
+   input is starting and ask the user to keep hands off the shared desktop.
+   After verifying completion, stop input, remove transient dialogs or windows
+   created solely for the test, and restore the pre-task foreground window when
+   practical. Verify the handoff with a fresh `Snapshot`; then say explicitly
+   in the user's language that the task is complete, input has stopped and
+   desktop control is released. No further injected input may follow until the
+   user asks for more work. Say whether the AweSun sessions and Windows-MCP are
+   kept running for follow-up.
+6. **Close:** when the user requests cleanup, disconnect the `cmd`, `file` and
+   `forward` sessions and run `awesun-cli stop-daemon`. Windows-MCP stays
+   installed and running because it is the required engine unless the user asks
+   to remove or stop it.
 
 ## 6. Evidence and limits
 

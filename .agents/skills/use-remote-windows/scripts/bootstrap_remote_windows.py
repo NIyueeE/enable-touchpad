@@ -34,7 +34,7 @@ REQUIREMENTS_PATH = SKILL_ROOT / "windows" / "requirements.json"
 BOOTSTRAP_PATH = SKILL_ROOT / "windows" / "bootstrap.ps1"
 STATE_ENV = "WINDOWS_MCP_STATE"
 HOST_ACCESS_ENV = "AWESUN_HOST_ACCESS_FILE"
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 
 DEFAULT_STATE_NAME = "state.json"
 DEFAULT_HOST_ACCESS_NAME = "awesun-host-access.key"

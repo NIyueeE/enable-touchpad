@@ -278,8 +278,12 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   `<projectRoot>/.agents/skills`, so the renamed skill appears in the live
   catalog without a profile change. The helper ran `-Mode Install` live; the
   pinned managed profile reached Check `ready:true` and adapter `doctor
-  ready:true` with `ControlStatus` and a read-only `Snapshot`. No credentials
-  or tokens are stored in the repository.
+  ready:true` with `ControlStatus` and a read-only `Snapshot`. The skill also
+  requires an explicit human handoff: announce before the first injected
+  input, and after verified completion stop input, restore the prior
+  foreground when practical and state that input has stopped and desktop
+  control is released. No further injected input follows until a new user
+  request. No credentials or tokens are stored in the repository.
 - **Verification (2026-12-21, Windows-MCP dependency)**: `just fmt` and
   `just check` passed after the dependency change (docs gate, frontend
   check/build and 23 tests, strict Rust clippy, cargo audit/deny, and 56
