@@ -39,11 +39,18 @@ No "accessibility mode" setting is required. Inspect.exe, Accessibility
 Insights and FlaUI are optional debugging aids. The AweSun official
 `awesun-mcp-server.exe` is not the UIA engine and is not required.
 
-For temporary access, use a current fastcode and verification code. For the
-best long-term experience, bind the test machine to the account, cache the
-host-access credentials with the official CLI, and connect by `--remote-id`.
-This removes repeated one-time codes and makes multiple session types easier
-to use concurrently.
+For temporary interactive access, a current fastcode and verification code can
+open `desktop` and `file` sessions. **In `awesun-cli` 1.0.9, `--fastcode`
+rejects `cmd` and `forward`**; the full Computer Use workflow therefore needs a
+bound device. Bind the test machine to the account, configure a host access
+password in the Windows client (`设置 → 安全 → 访问密码`, or depending on the
+client version `设置 → 本机信息 → 无人值守模式 → 访问密码验证`), and connect by
+`--remote-id`. The bound-device path supports `cmd`, `file` and `forward`; the
+same account alone still requires that access password.
+
+Device-list state can be stale. If the Windows client shows online but
+`awesun-cli device ls` says offline, run `awesun-cli config clean-cache` and
+query again before reporting the device as offline.
 
 ## 3. Session types
 
@@ -55,14 +62,16 @@ to use concurrently.
 | Initial visual/recovery inspection | `desktop` | Fallback only; it has no UIA tree |
 | Linux/macOS shell targets | `ssh` | Outside this Windows-focused workflow |
 
-Do not assume one verification code can open several session types at once;
-test it. A bound device plus `--remote-id` is the repeatable path.
+The verification-code path is limited to `desktop`/`file` in this CLI version;
+the `cmd` and `forward` rows require the bound-device path.
 
 ## 4. First setup
 
 1. On the Linux host, inspect `awesun-cli login status` and
-   `awesun-cli session ls`.
-2. Connect the Windows `cmd` session.
+   `awesun-cli session ls`. If a device is reported offline while the Windows
+   client says online, run `awesun-cli config clean-cache` and retry.
+2. Connect the Windows `cmd` session using `--remote-id` and the target's host
+   access password. Use `--fastcode` only for `desktop`/`file` sessions.
 3. Upload `windows/requirements.json` and `windows/bootstrap.ps1` to a temporary
    directory on Windows. From the `cmd` session run:
 
@@ -76,15 +85,30 @@ test it. A bound device plus `--remote-id` is the repeatable path.
    `windows-mcp-server` ONLOGON task, writes the config and starts the server.
    Use `-Unattended` only for a dedicated test rig.
 
+   Do not rely on bare `uvx windows-mcp serve` for the pinned setup. If uv's
+   default Python is 3.13, it resolves Windows-MCP 0.8.5 instead of 0.9.1, and
+   the server lacks `ControlStatus`. For a transient manual instance, pin
+   both:
+
+   ```sh
+   uvx --python 3.14 --from windows-mcp==0.9.1 windows-mcp serve \
+     --transport streamable-http --host 127.0.0.1 --port 8000
+   ```
+
+   A bare `uvx` instance also has no auth key, tool exclusions, or persistent
+   task.
+
 4. After the server is running, connect an AweSun `forward` session:
 
    ```sh
    awesun-cli forward config <forward_session_id> \
-     --channels '[{"channel_id":"windows-mcp","address":"127.0.0.1","port":8000}]'
+     --channels '[{"channel_id":"windows-mcp","address":"localhost","port":8000}]'
    ```
 
    Read the assigned **local port** from the returned table. Do not assume it
-   is 8000; AweSun assigns it dynamically.
+   is 8000; AweSun assigns it dynamically. In the first live validation,
+   forwarding to `127.0.0.1:8000` failed with an `exec` error, while
+   `localhost:8000` worked on the same port.
 
 5. Copy the Windows config to a private local file without printing its
    content (the config contains `server.auth_key`), or transfer it with an
@@ -100,9 +124,9 @@ test it. A bound device plus `--remote-id` is the repeatable path.
    ```
 
    `ready: true` requires logged-in AweSun, an authenticated MCP connection
-   with the required tools, and the pinned version verified by the bootstrap.
-   If it is false, stop and fix the dependency. Do not downgrade to a
-   screenshot-only flow and call the task complete.
+   and the required tools. The bootstrap Check separately verifies the pinned
+   Windows-MCP package version. If it is false, stop and fix the dependency.
+   Do not downgrade to a screenshot-only flow and call the task complete.
 
 ## 5. UIA-first loop
 
@@ -153,3 +177,25 @@ visual. The adapter saves image content to local files and returns paths.
 - If the `cmd` session is not on the interactive desktop or the MCP tool checks
   fail, stop and report the gate rather than silently switching to visual
   guesswork.
+
+## 7. Field notes from the first live validation
+
+- With `awesun-cli` 1.0.9 and AweSun Windows client 16.8.0.34767, `--fastcode`
+  produced `session connect type must be one of: desktop, file` for `cmd` and
+  `forward`. `--remote-id` with the host access password accepted both.
+- `awesun-cli config clean-cache` resolved a stale offline state while the
+  Windows machine was online.
+- A server started by bare `uvx windows-mcp serve` used uv's Python 3.13.9 and
+  resolved Windows-MCP 0.8.5 (`windows_mcp-0.8.5.dist-info` in the uv cache).
+  It exposed the expected core tools but lacked `ControlStatus`, so the
+  adapter correctly reported `ready: false`. Pinning Python 3.14 and 0.9.1 is
+  required.
+- Forwarding the Windows-MCP port required the target address `localhost`;
+  `127.0.0.1:8000` failed although the server bound that address.
+- `session exec` can block or lose output for large or long-running commands
+  (`tasklist`, `netstat`, long PowerShell probes). Use short commands, write
+  structured diagnostics to files, and pull those files through a `file`
+  session. If a command times out and the session stops responding, disconnect
+  and reconnect it. File transfers are asynchronous: poll to `finished` before
+  running an uploaded script, and expect a local directory upload to appear as
+  a named subdirectory under the remote parent path.

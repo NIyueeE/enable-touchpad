@@ -51,10 +51,44 @@ been syntax-checked but still needs a live Windows validation. Do not report a
 real target as ready until both the bootstrap `-Mode Check` and the adapter
 `doctor` succeed.
 
+A live connection has demonstrated the AweSun-forward/UIA path: it reached a
+Windows-MCP 0.8.5 instance and returned a `Snapshot`. That unpinned instance
+lacked `ControlStatus`; the pinned 0.9.1 instance and the bootstrap Check and
+Install path still need the next validation pass.
+
+## Field-verified constraints
+
+These were observed on a live Windows target with `awesun-cli` 1.0.9 and an
+AweSun Windows client 16.8.0.34767:
+
+- **This workflow needs a bound device.** `--fastcode` allows only `desktop`
+  and `file`; it rejects `cmd` and `forward`. Connect by `--remote-id` with the
+  host access password to get the three session types needed for Windows-MCP.
+  A temporary fastcode session cannot replace that setup.
+- **Do not trust an offline device-list result blindly.** If the target UI says
+  it is online, run `awesun-cli config clean-cache` and query `device ls`
+  again before reporting it offline.
+- **Use `localhost` as the forward target address.** Forwarding
+  `127.0.0.1:8000` failed with `failed to set forward config: exec ... failed`;
+  forwarding `localhost:8000` succeeded, although Windows-MCP itself binds
+  `127.0.0.1:8000`. Verify the chosen channel with a small probe.
+- **Do not start with bare `uvx windows-mcp serve`.** If uv picks Python 3.13,
+  it resolves Windows-MCP 0.8.5 instead of the pinned 0.9.1; that instance lacks
+  `ControlStatus`. Use the bootstrap, or run
+  `uvx --python 3.14 --from windows-mcp==0.9.1 windows-mcp serve` with the
+  streamable-HTTP flags.
+- **`session exec` is fragile for large or long-running output.** Unfiltered
+  `tasklist`/`netstat` and long PowerShell probes can time out and leave the
+  command session unresponsive. Use short commands, or write diagnostics to a
+  file and retrieve them through a `file` session. If a session hangs after a
+  timeout, disconnect and reconnect it.
+
 ## First connection
 
 1. **Controller preflight:** run `awesun-cli login status` and
    `awesun-cli session ls`. Reuse an existing session when possible.
+   For this workflow, connect to the bound device by `--remote-id` with its
+   host access password; `--fastcode` can open only `desktop` and `file`.
 2. **Remote dependency check:** upload `windows/requirements.json` and
    `windows/bootstrap.ps1` to the Windows target (a `file` session works).
    From a `cmd` session, run:
@@ -74,8 +108,11 @@ real target as ready until both the bootstrap `-Mode Check` and the adapter
 
    ```sh
    awesun-cli forward config <forward_session_id> \
-     --channels '[{"channel_id":"windows-mcp","address":"127.0.0.1","port":8000}]'
+     --channels '[{"channel_id":"windows-mcp","address":"localhost","port":8000}]'
    ```
+
+   The remote target address is `localhost`; the adapter still connects to
+   `127.0.0.1:<local_port>` on the Linux side.
 
 5. **Get the bearer key without printing it:** the key is `server.auth_key` in
    `%USERPROFILE%\.windows-mcp\config.toml`. Copy that file to a private local

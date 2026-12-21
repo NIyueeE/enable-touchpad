@@ -276,6 +276,7 @@ async def _mcp_doctor(
             "The server-reported version is not the Windows-MCP package version. "
             "Verify the pinned package version with windows/bootstrap.ps1 -Mode Check."
         ),
+        "hint": None,
         "error": None,
     }
 
@@ -297,6 +298,12 @@ async def _mcp_doctor(
                     "missing_tools": sorted(required_tools - set(tool_names)),
                 }
             )
+            if result["missing_tools"]:
+                result["hint"] = (
+                    "Missing tools often mean a bare `uvx windows-mcp serve` selected an older "
+                    "package on Python <3.14. Use the bootstrap, or pin --python 3.14 and "
+                    "--from windows-mcp==0.9.1."
+                )
     except Exception as exc:  # noqa: BLE001 - convert any transport failure into JSON
         result["error"] = _describe_error(exc)
 

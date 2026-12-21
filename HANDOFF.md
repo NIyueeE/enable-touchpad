@@ -273,9 +273,10 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   `remote-windows-guide.md`; `SKILL.md` owns the dependency contract. DSH scans
   `<projectRoot>/.agents/skills`, so the renamed skill appears in the live
   catalog without a profile change. The bootstrap has been syntax-checked and
-  the adapter passes offline mock-MCP tests; a live Windows validation is still
-  required before treating the target as ready. No credentials or tokens are
-  stored in the repository.
+  the adapter passes offline mock-MCP tests. A first live Windows session
+  reached a Windows-MCP 0.8.5 instance and returned a snapshot, but the pinned
+  0.9.1/bootstrap readiness path is still pending. No credentials or tokens
+  are stored in the repository.
 - **Verification (2026-12-21, Windows-MCP dependency)**: `just fmt` and
   `just check` passed after the dependency change (docs gate, frontend
   check/build and 23 tests, strict Rust clippy, cargo audit/deny, and 56
@@ -284,9 +285,17 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   `call`, and a wrong-key failure); `ruff check` and format checks passed;
   `windows/bootstrap.ps1` parsed in PowerShell 7.7.1 with invariant
   globalization; `windows/requirements.json` parsed; and DSH loaded the updated
-  `use-remote-windows` skill from the project path. A live Windows target was
-  not available, so the bootstrap `-Mode Check` and real Windows-MCP/UIA
-  behavior remain unverified.
+  `use-remote-windows` skill from the project path. The next bullet records the
+  first live Windows session.
+- **Live Windows validation (2026-12-21)**: with the device bound and a host
+  access password configured, `--remote-id` opened `cmd`, `file` and `forward`
+  sessions and the adapter connected through an AweSun forward tunnel. A
+  read-only Windows-MCP `Snapshot` succeeded and returned the UIA tree for the
+  active Windows desktop. The running engine was Windows-MCP 0.8.5 from the
+  unpinned `uvx windows-mcp serve` cache on Python 3.13.9, so `ControlStatus`
+  was absent and the adapter correctly reported `ready: false`; `127.0.0.1` as
+  the forward target also failed while `localhost` worked. The pinned 0.9.1
+  bootstrap/check/doctor-ready path still needs validation.
 - **Verification (2026-12-21, first feedback-loop layer)**: `just verify` and
   `just check` passed on Linux (23 frontend tests including the new key-bridge
   race cases, 56 backend tests plus the CLI smoke test, strict Rust clippy,
@@ -504,19 +513,18 @@ guard, stuck-layer recovery, release pipeline) is supporting implementation.
   manual testing. The in-VM environment may report the precision touchpad as
   unavailable; keyboard layer, synthesized buttons and focus/hook behavior
   remain testable, while the physical touchpad toggle may still need hardware.
-- **Remote Windows Windows-MCP validation (next, 2026-12-21)**: the earlier
-  AweSun MCP route stays parked; no global DSH MCP entry was installed and the
-  official Linux GUI client was not installed. The project now requires
-  Windows-MCP 0.9.1, has a Windows bootstrap and a local adapter, but these
-  have only been validated offline. Next: connect to Windows, run
-  `windows/bootstrap.ps1 -Mode Check` from a `cmd` session, verify the
-  interactive desktop and installed package version, and after approval run
-  `-Mode Install`; open a `forward` session for `127.0.0.1:8000`; fetch the
-  config's auth key locally without printing it; run
-  `scripts/remote_windows.py doctor` until ready; then take a read-only
-  Windows-MCP `Snapshot`. Confirm that one verification code can open `cmd`
-  and `forward` together, or bind the device for repeatable use. Windows-Use
-  remains excluded because it embeds another LLM agent.
+- **Remote Windows Windows-MCP validation (in progress, 2026-12-21)**: the
+  earlier AweSun MCP route stays parked; no global DSH MCP entry was installed
+  and the official Linux GUI client was not installed. The bound-device path
+  works: `cmd`, `file` and `forward` open with `--remote-id` and the host
+  access password, the adapter returned a read-only Windows-MCP `Snapshot`, and
+  `awesun-cli config clean-cache` resolves a stale offline display. The first
+  live engine was 0.8.5 on Python 3.13.9 from unpinned `uvx`, missing
+  `ControlStatus`, so the acceptance path is still incomplete. Next: raise uv's
+  default Python to 3.14 and restart the pinned 0.9.1 instance (or approve the
+  bootstrap `-Mode Install`), run bootstrap Check and adapter `doctor` to
+  `ready: true`, then test a controlled action. Windows-Use remains excluded
+  because it embeds another LLM agent.
 - **No full engine stop**: `Backend::shutdown` turns the touchpad off and stops
   the watchdog, but kanata's hook threads live until process exit. The Tauri
   Quit path exits immediately after shutdown. If library users need to stay
@@ -730,6 +738,24 @@ change.
   input rather than invoking UIA patterns directly. A bootstrap `-Mode Install`
   registers a persistent ONLOGON task and must only run with explicit user
   approval.
+- `awesun-cli` 1.0.9 permits only `desktop` and `file` with `--fastcode`;
+  `cmd` and `forward` need a bound device and its host access password. If the
+  device list says offline while the Windows client is online, run
+  `awesun-cli config clean-cache` before concluding it is offline.
+- AweSun forward to Windows-MCP port 8000 worked with target address
+  `localhost` in the first live session; `127.0.0.1:8000` failed with an
+  `exec` error even though Windows-MCP bound `127.0.0.1:8000`. Use `localhost`
+  in the forward channel and `127.0.0.1:<local_port>` for the Linux adapter.
+- Bare `uvx windows-mcp serve` may select uv's Python 3.13 and resolve
+  Windows-MCP 0.8.5 (missing `ControlStatus`). Use the bootstrap or
+  `uvx --python 3.14 --from windows-mcp==0.9.1 ...`; a manual uvx instance also
+  has no auth key, tool exclusions or persistent task.
+- `awesun-cli session exec` showed hangs or lost output with large or slow
+  commands (`tasklist`, `netstat`, long PowerShell). Prefer short commands or
+  scripts that write results to files and download those through a `file`
+  session; reconnect the `cmd` session after a timeout. File transfers are
+  async and a local directory upload lands as a named subdirectory under the
+  remote parent.
 - Install the exit-guard hook after kanata's hook (LL hooks run newest-first).
   A dedicated installer thread waits 500 ms after engine readiness before
   installing it, while the layer supervisor starts immediately. kanata

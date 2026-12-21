@@ -70,11 +70,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `doctor`, `tools` and `call` for the AweSun-forwarded Windows-MCP
   endpoint. The AweSun GUI client remains the remote transport and WebView2 is
   required by the Tauri test build. The adapter has offline unit and mock-MCP
-  integration tests; live Windows validation is still pending. DSH discovers
-  the renamed skill from the repository root without a profile change.
+  integration tests. A first live Windows session reached Windows-MCP 0.8.5
+  through AweSun and returned a `Snapshot`; the pinned 0.9.1/bootstrap
+  validation is still pending. DSH discovers the renamed skill from the
+  repository root without a profile change.
 
 ### Changed
 
+- **Remote Windows field notes** — record the observed `awesun-cli` 1.0.9
+  constraints: a bound device and host access password are required for `cmd`
+  and `forward` (`--fastcode` allows only `desktop`/`file`), `config clean-cache`
+  fixes a stale offline display, and the AweSun forward target for
+  Windows-MCP used `localhost` rather than `127.0.0.1`. Also pin Python 3.14
+  and Windows-MCP 0.9.1 when starting manually so unpinned `uvx` does not
+  resolve 0.8.5 and drop `ControlStatus`, and keep `session exec` output small
+  or file-based. The adapter's missing-tool hint points at this Python/package
+  mismatch.
 - **Tap/hold `CapsLock`** — a quick tap toggles Caps Lock; holding past
   `hold_delay_ms` opens the mouse layer where the three configured keys emit
   left, middle and right clicks. The switch is back and persisted as
